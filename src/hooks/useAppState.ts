@@ -1,0 +1,679 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  canToggleComplete,
+  getActiveSession,
+  needsZeroTimerConfirm,
+  pickIcebreakerTask,
+  shiftDateKey,
+  toDateKey,
+  toggleTaskTimer,
+  trimActiveSession,
+} from '../domain';
+import {
+  clearAllData,
+  deleteTask,
+  deleteTemplate,
+  exportBackup,
+  importBackup,
+  loadAllData,
+  replaceAllSessions,
+  rolloverYesterdayTasks,
+  saveTask,
+  saveTasks,
+  saveTemplate,
+} from '../storage/db';
+import type { DateKey, TaskItem, TaskTemplate, TimerSession } from '../types';
+
+declare global {
+  interface Window {
+    __MOCK_NOW__?: number;
+  }
+}
+
+export type ActiveTab = 'today' | 'calendar' | 'analytics';
+
+export interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'info' | 'success' | 'warn';
+}
+
+interface ClockAnchor {
+  baseMockNow: number | null;
+  mountRealNow: number;
+}
+
+function readMockNowFromEnv(): number | null {
+  if (typeof window === 'undefined') return null;
+  if (typeof window.__MOCK_NOW__ === 'number' && Number.isFinite(window.__MOCK_NOW__)) {
+    return window.__MOCK_NOW__;
+  }
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('mockNow');
+    if (raw !== null && raw.trim() !== '') {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore malformed URL search params
+  }
+  return null;
+}
+
+function generateId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function useAppState() {
+  const clockAnchorRef = useRef<ClockAnchor>({
+    baseMockNow: readMockNowFromEnv(),
+    mountRealNow: Date.now(),
+  });
+
+  const getNow = useCallback((): number => {
+    const windowMock =
+      typeof window !== 'undefined' &&
+      typeof window.__MOCK_NOW__ === 'number' &&
+      Number.isFinite(window.__MOCK_NOW__)
+        ? window.__MOCK_NOW__
+        : null;
+
+    if (
+      windowMock !== null &&
+      windowMock !== clockAnchorRef.current.baseMockNow
+    ) {
+      clockAnchorRef.current = {
+        baseMockNow: windowMock,
+        mountRealNow: Date.now(),
+      };
+    }
+
+    const { baseMockNow, mountRealNow } = clockAnchorRef.current;
+    if (baseMockNow !== null) {
+      return baseMockNow + (Date.now() - mountRealNow);
+    }
+    return Date.now();
+  }, []);
+
+  const [now, setNow] = useState<number>(() => getNow());
+  const todayKey = useMemo(() => toDateKey(now), [now]);
+
+  const [selectedDate, setSelectedDate] = useState<DateKey>(() => toDateKey(getNow()));
+  const [activeTab, setActiveTab] = useState<ActiveTab>('today');
+  const [isLoaded, setIsLoaded] = useState(false);
+
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [sessions, setSessions] = useState<TimerSession[]>([]);
+  const [templates, setTemplates] = useState<TaskTemplate[]>([]);
+
+  const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [longWarningDismissed, setLongWarningDismissed] = useState(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const tasksRef = useRef<TaskItem[]>(tasks);
+  const sessionsRef = useRef<TimerSession[]>(sessions);
+  const templatesRef = useRef<TaskTemplate[]>(templates);
+  const selectedDateRef = useRef<DateKey>(selectedDate);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef(0);
+
+  tasksRef.current = tasks;
+  sessionsRef.current = sessions;
+  templatesRef.current = templates;
+  selectedDateRef.current = selectedDate;
+
+  const showToast = useCallback(
+    (text: string, tone: ToastMessage['tone'] = 'info') => {
+      toastSeqRef.current += 1;
+      const id = toastSeqRef.current;
+      setToast({ id, text, tone });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast((current) => (current?.id === id ? null : current));
+        toastTimerRef.current = null;
+      }, 2800);
+    },
+    []
+  );
+
+  // Load persisted data once on mount
+  useEffect(() => {
+    let active = true;
+    loadAllData()
+      .then((snapshot) => {
+        if (!active) return;
+        setTasks(snapshot.tasks);
+        setSessions(snapshot.sessions);
+        setTemplates(snapshot.templates);
+        setIsLoaded(true);
+      })
+      .catch(() => {
+        if (active) setIsLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const activeSession = useMemo(() => getActiveSession(sessions), [sessions]);
+  const isTimerRunning = activeSession !== null;
+
+  // Reset long-running warning dismissal whenever active session changes
+  useEffect(() => {
+    setLongWarningDismissed(false);
+  }, [activeSession?.id]);
+
+  // Live clock: 1s tick while running, 30s tick when idle (for 20:00 unlock), plus immediate sync on visibility/focus
+  useEffect(() => {
+    const refreshNow = () => setNow(getNow());
+    const intervalMs = isTimerRunning ? 1000 : 30000;
+    const timerId = window.setInterval(refreshNow, intervalMs);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshNow();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', refreshNow);
+
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', refreshNow);
+    };
+  }, [getNow, isTimerRunning]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const onSelectDate = useCallback((dateKey: DateKey) => {
+    setSelectedDate(dateKey);
+  }, []);
+
+  const onJumpToDate = useCallback((dateKey: DateKey) => {
+    setSelectedDate(dateKey);
+    setActiveTab('today');
+  }, []);
+
+  const onAddTask = useCallback(
+    (title: string, tag?: string) => {
+      const cleanTitle = title.trim();
+      if (!cleanTitle) return;
+
+      const currentNow = getNow();
+      const dateKey = selectedDateRef.current;
+      const cleanTag = tag?.trim() ? tag.trim() : undefined;
+      const dayTasks = tasksRef.current.filter((t) => t.dateKey === dateKey);
+      const nextSortOrder =
+        dayTasks.reduce((max, t) => Math.max(max, t.sortOrder), -1) + 1;
+
+      const newTask: TaskItem = {
+        id: generateId('task'),
+        dateKey,
+        title: cleanTitle,
+        tag: cleanTag,
+        status: 'active',
+        createdAt: currentNow,
+        sortOrder: nextSortOrder,
+      };
+
+      setTasks((prev) => [...prev, newTask]);
+      void saveTask(newTask);
+    },
+    [getNow]
+  );
+
+  const onDeleteTask = useCallback(
+    (taskId: string) => {
+      const currentNow = getNow();
+      const running = sessionsRef.current.find(
+        (s) => s.taskId === taskId && s.endAt === null
+      );
+      if (running) {
+        const result = toggleTaskTimer(taskId, running.dateKey, sessionsRef.current, currentNow);
+        setSessions(result.sessions);
+        void replaceAllSessions(result.sessions);
+      }
+      setTasks((prev) => prev.filter((t) => t.id !== taskId));
+      void deleteTask(taskId);
+      showToast('已删除任务', 'info');
+    },
+    [getNow, showToast]
+  );
+
+  const onRenameTask = useCallback(
+    (taskId: string, newTitle: string, newTag?: string) => {
+      const cleanTitle = newTitle.trim();
+      if (!cleanTitle) return;
+      const existing = tasksRef.current.find((t) => t.id === taskId);
+      if (!existing) return;
+
+      const updated: TaskItem = {
+        ...existing,
+        title: cleanTitle,
+        tag: newTag !== undefined ? (newTag.trim() ? newTag.trim() : undefined) : existing.tag,
+      };
+
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+      void saveTask(updated);
+    },
+    []
+  );
+
+  const onToggleTimer = useCallback(
+    (taskId: string) => {
+      const currentNow = getNow();
+      setNow(currentNow);
+      const target = tasksRef.current.find((t) => t.id === taskId);
+      if (!target) return;
+
+      const result = toggleTaskTimer(
+        taskId,
+        target.dateKey,
+        sessionsRef.current,
+        currentNow
+      );
+      setSessions(result.sessions);
+      void replaceAllSessions(result.sessions);
+
+      if (result.action === 'discarded_short') {
+        showToast('不足 5 秒，未计入计时', 'warn');
+      } else if (result.action === 'paused') {
+        showToast(`已暂停「${target.title}」`, 'info');
+      } else if (result.switchedFromTaskId) {
+        const prevTask = tasksRef.current.find(
+          (t) => t.id === result.switchedFromTaskId
+        );
+        const prevTitle = prevTask ? prevTask.title : '上一任务';
+        showToast(
+          `已自动暂停「${prevTitle}」，开始计时「${target.title}」`,
+          'info'
+        );
+      } else {
+        showToast(`开始计时「${target.title}」`, 'success');
+      }
+    },
+    [getNow, showToast]
+  );
+
+  const onToggleComplete = useCallback(
+    (taskId: string, forceZeroTimer = false) => {
+      const currentNow = getNow();
+      setNow(currentNow);
+      const target = tasksRef.current.find((t) => t.id === taskId);
+      if (!target) return;
+
+      const lock = canToggleComplete(target.dateKey, currentNow);
+      if (!lock.allowed) {
+        if (lock.reason === 'before_20') {
+          showToast('每天 20:00 后开放今日完成结算，先点任务条开始计时', 'warn');
+        } else {
+          showToast('未来日期暂不可标记完成', 'warn');
+        }
+        return;
+      }
+
+      if (target.status === 'completed') {
+        const reopened: TaskItem = {
+          ...target,
+          status: 'active',
+          completedAt: undefined,
+        };
+        setTasks((prev) => prev.map((t) => (t.id === taskId ? reopened : t)));
+        void saveTask(reopened);
+        showToast(`已取消完成「${target.title}」`, 'info');
+        return;
+      }
+
+      if (
+        !forceZeroTimer &&
+        needsZeroTimerConfirm(target, sessionsRef.current, currentNow)
+      ) {
+        showToast('该任务尚未计时，请在确认弹窗中确认完成', 'warn');
+        return;
+      }
+
+      // Auto-pause if this task is currently running
+      const running = sessionsRef.current.find(
+        (s) => s.taskId === taskId && s.endAt === null
+      );
+      if (running) {
+        const paused = toggleTaskTimer(
+          taskId,
+          target.dateKey,
+          sessionsRef.current,
+          currentNow
+        );
+        setSessions(paused.sessions);
+        void replaceAllSessions(paused.sessions);
+      }
+
+      const completed: TaskItem = {
+        ...target,
+        status: 'completed',
+        completedAt: currentNow,
+      };
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? completed : t)));
+      void saveTask(completed);
+      showToast(`已完成「${target.title}」`, 'success');
+    },
+    [getNow, showToast]
+  );
+
+  const onAbandonTask = useCallback(
+    (taskId: string) => {
+      const currentNow = getNow();
+      const target = tasksRef.current.find((t) => t.id === taskId);
+      if (!target) return;
+
+      const running = sessionsRef.current.find(
+        (s) => s.taskId === taskId && s.endAt === null
+      );
+      if (running) {
+        const paused = toggleTaskTimer(
+          taskId,
+          target.dateKey,
+          sessionsRef.current,
+          currentNow
+        );
+        setSessions(paused.sessions);
+        void replaceAllSessions(paused.sessions);
+      }
+
+      const abandoned: TaskItem = {
+        ...target,
+        status: 'abandoned',
+        completedAt: undefined,
+      };
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? abandoned : t)));
+      void saveTask(abandoned);
+      showToast(`已放弃「${target.title}」`, 'info');
+    },
+    [getNow, showToast]
+  );
+
+  const onPostponeTaskToTomorrow = useCallback(
+    (taskId: string) => {
+      const currentNow = getNow();
+      const target = tasksRef.current.find((t) => t.id === taskId);
+      if (!target) return;
+
+      const running = sessionsRef.current.find(
+        (s) => s.taskId === taskId && s.endAt === null
+      );
+      if (running) {
+        const paused = toggleTaskTimer(
+          taskId,
+          target.dateKey,
+          sessionsRef.current,
+          currentNow
+        );
+        setSessions(paused.sessions);
+        void replaceAllSessions(paused.sessions);
+      }
+
+      const nextDate = shiftDateKey(target.dateKey, 1);
+      const nextDayMaxOrder = tasksRef.current
+        .filter((t) => t.dateKey === nextDate)
+        .reduce((max, t) => Math.max(max, t.sortOrder), -1);
+
+      const moved: TaskItem = {
+        ...target,
+        dateKey: nextDate,
+        status: 'active',
+        completedAt: undefined,
+        sortOrder: nextDayMaxOrder + 1,
+      };
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? moved : t)));
+      void saveTask(moved);
+      showToast(`已将「${target.title}」顺延至 ${nextDate}`, 'info');
+    },
+    [getNow, showToast]
+  );
+
+  const onRolloverYesterday = useCallback(() => {
+    const currentNow = getNow();
+    const currentToday = toDateKey(currentNow);
+    const yesterdayKey = shiftDateKey(currentToday, -1);
+    const created = rolloverYesterdayTasks(
+      yesterdayKey,
+      currentToday,
+      tasksRef.current,
+      currentNow
+    );
+
+    if (created.length === 0) {
+      showToast('昨日未完成任务均已在今日计划中', 'info');
+      return;
+    }
+
+    setTasks((prev) => [...prev, ...created]);
+    void saveTasks(created);
+    showToast(`已顺延昨日 ${created.length} 项未完成任务`, 'success');
+  }, [getNow, showToast]);
+
+  const onIcebreakerStart = useCallback(() => {
+    const currentNow = getNow();
+    setNow(currentNow);
+    const currentToday = toDateKey(currentNow);
+    const picked = pickIcebreakerTask(tasksRef.current, sessionsRef.current, currentNow);
+    if (!picked) {
+      showToast('今日暂无待办任务，先添加一条最小动作吧', 'warn');
+      return;
+    }
+
+    if (selectedDateRef.current !== currentToday) {
+      setSelectedDate(currentToday);
+    }
+
+    const alreadyRunning = sessionsRef.current.some(
+      (s) => s.taskId === picked.id && s.endAt === null
+    );
+    if (alreadyRunning) {
+      showToast(`「${picked.title}」已在计时中，继续推进！`, 'info');
+      return;
+    }
+
+    const result = toggleTaskTimer(
+      picked.id,
+      picked.dateKey,
+      sessionsRef.current,
+      currentNow
+    );
+    setSessions(result.sessions);
+    void replaceAllSessions(result.sessions);
+    showToast(`一键开工！开始计时「${picked.title}」`, 'success');
+  }, [getNow, showToast]);
+
+  const onImportTemplate = useCallback(
+    (template: TaskTemplate) => {
+      onAddTask(template.title, template.tag);
+      showToast(`已从模板加入「${template.title}」`, 'success');
+    },
+    [onAddTask, showToast]
+  );
+
+  const onImportAllGroup = useCallback(
+    (group: string) => {
+      const currentNow = getNow();
+      const dateKey = selectedDateRef.current;
+      const groupTemplates = templatesRef.current.filter((t) => t.group === group);
+      if (groupTemplates.length === 0) return;
+
+      const dayTasks = tasksRef.current.filter((t) => t.dateKey === dateKey);
+      const existingTitles = new Set(
+        dayTasks.map((t) => t.title.trim().toLowerCase())
+      );
+      let nextOrder = dayTasks.reduce((max, t) => Math.max(max, t.sortOrder), -1);
+
+      const added: TaskItem[] = [];
+      for (const tpl of groupTemplates) {
+        const normalized = tpl.title.trim().toLowerCase();
+        if (!normalized || existingTitles.has(normalized)) continue;
+        existingTitles.add(normalized);
+        nextOrder += 1;
+        added.push({
+          id: generateId('task'),
+          dateKey,
+          title: tpl.title.trim(),
+          tag: tpl.tag,
+          status: 'active',
+          createdAt: currentNow,
+          sortOrder: nextOrder,
+        });
+      }
+
+      if (added.length === 0) {
+        showToast(`「${group}」分组模板已全部在当日计划中`, 'info');
+        return;
+      }
+
+      setTasks((prev) => [...prev, ...added]);
+      void saveTasks(added);
+      showToast(`已整组导入 ${added.length} 项「${group}」任务`, 'success');
+    },
+    [getNow, showToast]
+  );
+
+  const onAddTemplate = useCallback(
+    (title: string, group: string, tag?: string) => {
+      const cleanTitle = title.trim();
+      const cleanGroup = group.trim() || '日常';
+      if (!cleanTitle) return;
+
+      const tpl: TaskTemplate = {
+        id: generateId('tpl'),
+        title: cleanTitle,
+        group: cleanGroup,
+        tag: tag?.trim() ? tag.trim() : undefined,
+      };
+      setTemplates((prev) => [...prev, tpl]);
+      void saveTemplate(tpl);
+      showToast(`已新增模板「${cleanTitle}」`, 'success');
+    },
+    [showToast]
+  );
+
+  const onDeleteTemplate = useCallback(
+    (templateId: string) => {
+      setTemplates((prev) => prev.filter((t) => t.id !== templateId));
+      void deleteTemplate(templateId);
+      showToast('已删除模板', 'info');
+    },
+    [showToast]
+  );
+
+  const onTrimActiveSession = useCallback(
+    (taskId: string, newEndAt: number) => {
+      const updated = trimActiveSession(sessionsRef.current, taskId, newEndAt);
+      setSessions(updated);
+      void replaceAllSessions(updated);
+      setLongWarningDismissed(false);
+      showToast('已修正计时并暂停', 'info');
+    },
+    [showToast]
+  );
+
+  const onDismissLongWarning = useCallback(() => {
+    setLongWarningDismissed(true);
+  }, []);
+
+  const onExportJson = useCallback(async () => {
+    const currentNow = getNow();
+    const backup = await exportBackup(currentNow);
+    const json = JSON.stringify(backup, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `diandong-backup-${toDateKey(currentNow)}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('已导出 JSON 备份文件', 'success');
+  }, [getNow, showToast]);
+
+  const onImportJson = useCallback(
+    async (jsonText: string): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const imported = await importBackup(jsonText);
+        setTasks(imported.tasks);
+        setSessions(imported.sessions);
+        setTemplates(imported.templates);
+        const message = `恢复成功：${imported.tasks.length} 项任务，${imported.sessions.length} 条计时记录`;
+        showToast(message, 'success');
+        return { ok: true, message };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '导入失败，请检查文件格式';
+        showToast(message, 'warn');
+        return { ok: false, message };
+      }
+    },
+    [showToast]
+  );
+
+  const onClearAllData = useCallback(async () => {
+    await clearAllData();
+    const fresh = await loadAllData();
+    setTasks(fresh.tasks);
+    setSessions(fresh.sessions);
+    setTemplates(fresh.templates);
+    setLongWarningDismissed(false);
+    showToast('已清空全部本地数据', 'info');
+  }, [showToast]);
+
+  return {
+    isLoaded,
+    now,
+    todayKey,
+    selectedDate,
+    activeTab,
+    setActiveTab,
+    tasks,
+    sessions,
+    templates,
+    activeSession,
+    isTemplatesOpen,
+    setIsTemplatesOpen,
+    isSettingsOpen,
+    setIsSettingsOpen,
+    longWarningDismissed,
+    toast,
+    onSelectDate,
+    onJumpToDate,
+    onAddTask,
+    onDeleteTask,
+    onRenameTask,
+    onToggleTimer,
+    onToggleComplete,
+    onAbandonTask,
+    onPostponeTaskToTomorrow,
+    onRolloverYesterday,
+    onIcebreakerStart,
+    onImportTemplate,
+    onImportAllGroup,
+    onAddTemplate,
+    onDeleteTemplate,
+    onTrimActiveSession,
+    onDismissLongWarning,
+    onExportJson,
+    onImportJson,
+    onClearAllData,
+  };
+}

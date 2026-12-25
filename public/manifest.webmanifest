@@ -1,0 +1,26 @@
+{
+  "name": "点动日计 — 抗拖延计时计划",
+  "short_name": "点动日计",
+  "description": "移动端抗拖延计时与日计划应用：一键启停计时、20:00 后解锁完成、全周期效率复盘。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FAF7F2",
+  "theme_color": "#FAF7F2",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
