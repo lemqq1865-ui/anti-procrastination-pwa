@@ -822,6 +822,31 @@
   background: var(--color-danger-soft);
 }
 
+.planner-drawer-btn.is-restore {
+  color: #065F46;
+  border-color: #6EE7B7;
+  background: var(--color-accent-emerald-soft);
+  font-weight: 700;
+}
+
+.planner-five-min-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-accent-emerald-soft);
+  color: #065F46;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.planner-dialog-btn.is-danger {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: #FFFFFF;
+}
+
 /* Inline Rename Form */
 .planner-rename-form {
   padding: var(--space-3);

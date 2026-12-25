@@ -95,6 +95,8 @@ export default function App() {
                   onSelectDate={state.onSelectDate}
                   onAddTask={state.onAddTask}
                   onDeleteTask={state.onDeleteTask}
+                  onRestoreTask={state.onRestoreTask}
+                  onMoveTaskTop={state.onMoveTaskTop}
                   onRenameTask={state.onRenameTask}
                   onToggleTimer={state.onToggleTimer}
                   onToggleComplete={state.onToggleComplete}
@@ -203,6 +205,7 @@ export default function App() {
           isOpen={state.isSettingsOpen}
           onClose={() => state.setIsSettingsOpen(false)}
           onExportJson={state.onExportJson}
+          onCopyBackupJson={state.onCopyBackupJson}
           onImportJson={state.onImportJson}
           onOpenTemplates={() => {
             state.setIsSettingsOpen(false);

@@ -120,6 +120,35 @@ describe('analyticsEngine', () => {
       ['背单词', 3],
       ['整理相册', 2],
     ]);
+
+    // Tag distribution (untagged grouped as 未分类)
+    expect(report.tagDistribution).toEqual([
+      {
+        tag: '未分类',
+        totalMs: (45 + 60 + 30) * 60 * 1000,
+        share: 1,
+        sessionCount: 3,
+      },
+    ]);
+  });
+
+  it('breaks down focus duration by task tags sorted descending', () => {
+    const taggedTasks: TaskItem[] = [
+      { id: 'tg1', dateKey: '2026-03-12', title: '写代码', tag: '工作', status: 'active', createdAt: 1, sortOrder: 0 },
+      { id: 'tg2', dateKey: '2026-03-12', title: '看书', tag: '学习', status: 'active', createdAt: 2, sortOrder: 1 },
+      { id: 'tg3', dateKey: '2026-03-12', title: '杂项', status: 'active', createdAt: 3, sortOrder: 2 },
+    ];
+    const taggedSessions: TimerSession[] = [
+      { id: 'ts1', taskId: 'tg1', dateKey: '2026-03-12', startAt: localTs(2026, 3, 12, 9, 0), endAt: localTs(2026, 3, 12, 10, 0) }, // 60m
+      { id: 'ts2', taskId: 'tg2', dateKey: '2026-03-12', startAt: localTs(2026, 3, 12, 11, 0), endAt: localTs(2026, 3, 12, 11, 30) }, // 30m
+      { id: 'ts3', taskId: 'tg3', dateKey: '2026-03-12', startAt: localTs(2026, 3, 12, 12, 0), endAt: localTs(2026, 3, 12, 12, 10) }, // 10m
+    ];
+    const report = computeAnalytics(taggedTasks, taggedSessions, 'day', '2026-03-12', now);
+    expect(report.tagDistribution.map((x) => [x.tag, Math.round(x.share * 100), x.sessionCount])).toEqual([
+      ['工作', 60, 1],
+      ['学习', 30, 1],
+      ['未分类', 10, 1],
+    ]);
   });
 
   it('computes month and year scopes plus full yearHeatmap and streaks', () => {

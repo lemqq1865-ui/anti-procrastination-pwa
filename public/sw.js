@@ -1,4 +1,4 @@
-const CACHE_NAME = 'diandong-shell-v2';
+const CACHE_NAME = 'diandong-shell-v3';
 
 function getScopeUrl(path) {
   return new URL(path, self.registration.scope).href;
@@ -9,6 +9,9 @@ self.addEventListener('install', (event) => {
     getScopeUrl('./'),
     getScopeUrl('./index.html'),
     getScopeUrl('./manifest.webmanifest'),
+    getScopeUrl('./apple-touch-icon.png'),
+    getScopeUrl('./icon-192.png'),
+    getScopeUrl('./icon-512.png'),
     getScopeUrl('./icon-192.svg'),
     getScopeUrl('./icon-512.svg'),
   ];
@@ -44,24 +47,24 @@ self.addEventListener('fetch', (event) => {
 
   const indexUrl = getScopeUrl('./index.html');
 
+  // Network-first for HTML navigations so deployed updates arrive immediately when online,
+  // falling back to cached index.html when offline.
   if (request.mode === 'navigate') {
     event.respondWith(
-      caches.match(indexUrl).then((cached) => {
-        const networkFetch = fetch(request)
-          .then((response) => {
-            if (response && response.ok) {
-              const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(indexUrl, clone));
-            }
-            return response;
-          })
-          .catch(() => cached);
-        return cached || networkFetch;
-      })
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(indexUrl, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(indexUrl))
     );
     return;
   }
 
+  // Cache-first for static assets (Vite hashed bundles & icons)
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) return cached;

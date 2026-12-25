@@ -27,6 +27,13 @@ export interface FakePlanItem {
   lastPlannedDateKey: DateKey;
 }
 
+export interface TagDistributionItem {
+  tag: string;
+  totalMs: number;
+  share: number;
+  sessionCount: number;
+}
+
 export interface AnalyticsReport {
   scope: AnalyticsScope;
   anchorDateKey: DateKey;
@@ -43,6 +50,8 @@ export interface AnalyticsReport {
   completionRate: number;
   /** 24-element array of active timer minutes for local hours 0..23. */
   hourlyDistribution: number[];
+  /** Tag breakdown of focus duration in the current scope, sorted descending. */
+  tagDistribution: TagDistributionItem[];
   /** Every calendar day of the anchor year (365 or 366 entries). */
   yearHeatmap: HeatmapDay[];
   currentStreak: number;
@@ -304,6 +313,28 @@ export function computeAnalytics(
 
   const hourlyDistribution = accumulateHourlyDistribution(scopedSegments);
 
+  // Tag duration breakdown for scoped sessions
+  const taskTagById = new Map<string, string>();
+  for (const task of tasks) {
+    taskTagById.set(task.id, task.tag?.trim() || '未分类');
+  }
+  const tagMap = new Map<string, { totalMs: number; sessionCount: number }>();
+  for (const seg of scopedSegments) {
+    const tag = taskTagById.get(seg.taskId) ?? '未分类';
+    const entry = tagMap.get(tag) ?? { totalMs: 0, sessionCount: 0 };
+    entry.totalMs += seg.durationMs;
+    entry.sessionCount += 1;
+    tagMap.set(tag, entry);
+  }
+  const tagDistribution: TagDistributionItem[] = Array.from(tagMap.entries())
+    .map(([tag, info]) => ({
+      tag,
+      totalMs: info.totalMs,
+      share: totalDurationMs > 0 ? info.totalMs / totalDurationMs : 0,
+      sessionCount: info.sessionCount,
+    }))
+    .sort((a, b) => b.totalMs - a.totalMs || a.tag.localeCompare(b.tag));
+
   // Year heatmap & streaks anchored on anchorDateKey's year
   const { year } = parseDateKey(anchorDateKey);
   const yearBounds = getYearBounds(year);
@@ -375,6 +406,7 @@ export function computeAnalytics(
     startupRate,
     completionRate,
     hourlyDistribution,
+    tagDistribution,
     yearHeatmap,
     currentStreak,
     longestStreak,

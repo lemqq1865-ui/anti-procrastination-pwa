@@ -4,6 +4,7 @@ export interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onExportJson: () => Promise<void>;
+  onCopyBackupJson: () => Promise<{ ok: boolean; message: string }>;
   onImportJson: (jsonText: string) => Promise<{ ok: boolean; message: string }>;
   onOpenTemplates: () => void;
   onClearAllData: () => Promise<void>;
@@ -18,6 +19,7 @@ export function SettingsModal({
   isOpen,
   onClose,
   onExportJson,
+  onCopyBackupJson,
   onImportJson,
   onOpenTemplates,
   onClearAllData,
@@ -26,13 +28,17 @@ export function SettingsModal({
   const [backupFeedback, setBackupFeedback] = useState<StatusFeedback | null>(null);
   const [clearFeedback, setClearFeedback] = useState<StatusFeedback | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
-  const [busyAction, setBusyAction] = useState<'export' | 'import' | 'clear' | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [busyAction, setBusyAction] = useState<'export' | 'copy' | 'import' | 'clear' | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setBackupFeedback(null);
       setClearFeedback(null);
       setConfirmClearOpen(false);
+      setPasteOpen(false);
+      setPasteText('');
       setBusyAction(null);
       return;
     }
@@ -89,6 +95,45 @@ export function SettingsModal({
         tone: 'error',
         text: error instanceof Error ? `读取文件失败：${error.message}` : '读取文件失败，请确认文件格式。',
       });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCopyClick = async () => {
+    setBusyAction('copy');
+    setBackupFeedback(null);
+    try {
+      const res = await onCopyBackupJson();
+      setBackupFeedback({
+        tone: res.ok ? 'success' : 'error',
+        text: res.message,
+      });
+    } catch (error) {
+      setBackupFeedback({
+        tone: 'error',
+        text: error instanceof Error ? `复制失败：${error.message}` : '复制失败，请改用导出文件。',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePasteImport = async () => {
+    const trimmed = pasteText.trim();
+    if (!trimmed) return;
+    setBusyAction('import');
+    setBackupFeedback(null);
+    try {
+      const result = await onImportJson(trimmed);
+      setBackupFeedback({
+        tone: result.ok ? 'success' : 'error',
+        text: result.message,
+      });
+      if (result.ok) {
+        setPasteText('');
+        setPasteOpen(false);
+      }
     } finally {
       setBusyAction(null);
     }
@@ -191,7 +236,46 @@ export function SettingsModal({
                 aria-label="选择 JSON 备份文件"
                 onChange={handleImportFileChange}
               />
+
+              <button
+                type="button"
+                className="settings-btn settings-btn--secondary"
+                disabled={busyAction !== null}
+                onClick={handleCopyClick}
+              >
+                {busyAction === 'copy' ? '正在复制…' : '复制备份文本'}
+              </button>
+
+              <button
+                type="button"
+                className="settings-btn settings-btn--secondary"
+                disabled={busyAction !== null}
+                onClick={() => setPasteOpen((prev) => !prev)}
+              >
+                {pasteOpen ? '收起粘贴框' : '粘贴文本恢复'}
+              </button>
             </div>
+
+            {pasteOpen && (
+              <div className="settings-paste-box">
+                <textarea
+                  className="settings-paste-input"
+                  rows={4}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder="粘贴之前复制的 JSON 备份文本"
+                  aria-label="粘贴 JSON 备份文本"
+                />
+                <button
+                  type="button"
+                  className="settings-btn settings-btn--primary settings-btn--full"
+                  disabled={busyAction !== null || !pasteText.trim()}
+                  onClick={handlePasteImport}
+                >
+                  确认从文本恢复
+                </button>
+              </div>
+            )}
 
             {backupFeedback && (
               <p

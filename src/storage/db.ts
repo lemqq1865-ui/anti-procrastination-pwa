@@ -556,3 +556,40 @@ export function rolloverYesterdayTasks(
 
   return created;
 }
+
+/**
+ * Create a fresh 0-timer copy of a task on `targetDateKey` (deduplicated by normalized title),
+ * leaving the original task and its historical timer sessions untouched on its original day.
+ * Returns the newly created TaskItem, or null if an identically titled task already exists on targetDateKey.
+ */
+export function postponeTaskToNextDay(
+  source: TaskItem,
+  targetDateKey: DateKey,
+  tasks: TaskItem[],
+  now: number = Date.now(),
+  createId: () => string = defaultTaskId
+): TaskItem | null {
+  const normalized = source.title.trim().toLowerCase();
+  if (!normalized) return null;
+
+  const targetDayTasks = tasks.filter((task) => task.dateKey === targetDateKey);
+  const alreadyExists = targetDayTasks.some(
+    (task) => task.title.trim().toLowerCase() === normalized
+  );
+  if (alreadyExists) {
+    return null;
+  }
+
+  const nextSortOrder =
+    targetDayTasks.reduce((max, task) => Math.max(max, task.sortOrder), -1) + 1;
+
+  return {
+    id: createId(),
+    dateKey: targetDateKey,
+    title: source.title.trim(),
+    tag: source.tag,
+    status: 'active',
+    createdAt: now,
+    sortOrder: nextSortOrder,
+  };
+}

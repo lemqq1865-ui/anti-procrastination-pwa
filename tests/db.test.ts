@@ -5,6 +5,7 @@ import {
   exportBackup,
   importBackup,
   loadAllData,
+  postponeTaskToNextDay,
   rolloverYesterdayTasks,
   saveSession,
   saveTask,
@@ -140,5 +141,54 @@ describe('storage/db', () => {
         sortOrder: 2,
       },
     ]);
+  });
+
+  it('postpones a task by creating a fresh 0-timer copy on next day and deduplicating by title', () => {
+    const source: TaskItem = {
+      id: 'today_1',
+      dateKey: '2026-04-01',
+      title: '写周报',
+      tag: '工作',
+      status: 'active',
+      createdAt: 100,
+      sortOrder: 0,
+    };
+    const existingNextDay: TaskItem = {
+      id: 'tom_1',
+      dateKey: '2026-04-02',
+      title: '跑步',
+      status: 'active',
+      createdAt: 200,
+      sortOrder: 2,
+    };
+
+    const copied = postponeTaskToNextDay(
+      source,
+      '2026-04-02',
+      [source, existingNextDay],
+      999,
+      () => 'tom_copy'
+    );
+    expect(copied).toEqual({
+      id: 'tom_copy',
+      dateKey: '2026-04-02',
+      title: '写周报',
+      tag: '工作',
+      status: 'active',
+      createdAt: 999,
+      sortOrder: 3,
+    });
+    // Original task untouched
+    expect(source.dateKey).toBe('2026-04-01');
+
+    // Duplicate title on next day returns null
+    const dup = postponeTaskToNextDay(
+      source,
+      '2026-04-02',
+      [source, existingNextDay, copied!],
+      1000,
+      () => 'tom_dup'
+    );
+    expect(dup).toBeNull();
   });
 });

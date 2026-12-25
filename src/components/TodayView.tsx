@@ -9,6 +9,7 @@ import {
 } from '../domain/dateUtils';
 import { canToggleComplete, needsZeroTimerConfirm } from '../domain/lockRules';
 import { getForgotPauseWarning, getTaskStats } from '../domain/timerEngine';
+import { rolloverYesterdayTasks } from '../storage/db';
 
 export interface TodayViewProps {
   selectedDate: DateKey;
@@ -19,6 +20,8 @@ export interface TodayViewProps {
   onSelectDate: (dateKey: DateKey) => void;
   onAddTask: (title: string, tag?: string) => void;
   onDeleteTask: (taskId: string) => void;
+  onRestoreTask: (taskId: string) => void;
+  onMoveTaskTop: (taskId: string) => void;
   onRenameTask: (taskId: string, newTitle: string, newTag?: string) => void;
   onToggleTimer: (taskId: string) => void;
   onToggleComplete: (taskId: string, forceZeroTimer?: boolean) => void;
@@ -35,6 +38,17 @@ export interface TodayViewProps {
 const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
 const QUICK_TAGS = ['工作', '学习', '运动', '生活'] as const;
 const THIRTY_MINUTES_MS = 30 * 60 * 1000;
+const FIVE_MINUTES_MS = 5 * 60 * 1000;
+
+function formatFiveMinHint(activeElapsedMs: number): string {
+  if (activeElapsedMs >= FIVE_MINUTES_MS) {
+    return '已过5分钟起步坎 · 继续推进';
+  }
+  const remainSec = Math.max(1, Math.ceil((FIVE_MINUTES_MS - activeElapsedMs) / 1000));
+  const min = Math.floor(remainSec / 60);
+  const sec = remainSec % 60;
+  return min > 0 ? `5分钟起步中 · 剩${min}分${String(sec).padStart(2, '0')}秒` : `5分钟起步中 · 剩${sec}秒`;
+}
 
 function formatDateHeadline(dateKey: DateKey, todayKey: DateKey): { main: string; weekday: string; relative: string | null } {
   const { year, month, day } = parseDateKey(dateKey);
@@ -76,6 +90,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onSelectDate,
   onAddTask,
   onDeleteTask,
+  onRestoreTask,
+  onMoveTaskTop,
   onRenameTask,
   onToggleTimer,
   onToggleComplete,
@@ -100,6 +116,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const [settlementExpanded, setSettlementExpanded] = useState(false);
   const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [zeroConfirmTask, setZeroConfirmTask] = useState<TaskItem | null>(null);
+  const [deleteConfirmTask, setDeleteConfirmTask] = useState<TaskItem | null>(null);
 
   const lockNoticeTimerRef = useRef<number | null>(null);
 
@@ -144,10 +161,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
   const yesterdayActiveCount = useMemo(() => {
     if (!isToday) return 0;
-    return tasks.filter(
-      (task) => task.dateKey === yesterdayKey && task.status === 'active'
-    ).length;
-  }, [isToday, tasks, yesterdayKey]);
+    return rolloverYesterdayTasks(yesterdayKey, todayKey, tasks, now).length;
+  }, [isToday, tasks, yesterdayKey, todayKey, now]);
 
   const { activeTasks, completedTasks, abandonedTasks, orderedTasks, totalDayFocusMs } = useMemo(() => {
     const dayTasks = tasks.filter((task) => task.dateKey === selectedDate);
@@ -672,6 +687,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
                               </>
                             )}
                           </div>
+                          {stats.isRunning && (
+                            <div className="planner-five-min-badge tabular-nums">
+                              {formatFiveMinHint(stats.activeElapsedMs)}
+                            </div>
+                          )}
                         </div>
 
                         <div
@@ -762,6 +782,19 @@ export const TodayView: React.FC<TodayViewProps> = ({
                               role="menuitem"
                               onClick={() => {
                                 setExpandedMenuTaskId(null);
+                                onMoveTaskTop(task.id);
+                              }}
+                            >
+                              置顶
+                            </button>
+                          )}
+                          {isActive && (
+                            <button
+                              type="button"
+                              className="planner-drawer-btn"
+                              role="menuitem"
+                              onClick={() => {
+                                setExpandedMenuTaskId(null);
                                 onPostponeTaskToTomorrow(task.id);
                               }}
                             >
@@ -781,13 +814,30 @@ export const TodayView: React.FC<TodayViewProps> = ({
                               放弃
                             </button>
                           )}
+                          {isAbandoned && (
+                            <button
+                              type="button"
+                              className="planner-drawer-btn is-restore"
+                              role="menuitem"
+                              onClick={() => {
+                                setExpandedMenuTaskId(null);
+                                onRestoreTask(task.id);
+                              }}
+                            >
+                              恢复为待办
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="planner-drawer-btn is-danger"
                             role="menuitem"
                             onClick={() => {
                               setExpandedMenuTaskId(null);
-                              onDeleteTask(task.id);
+                              if (stats.totalMs > 0 || stats.sessionCount > 0) {
+                                setDeleteConfirmTask(task);
+                              } else {
+                                onDeleteTask(task.id);
+                              }
                             }}
                           >
                             删除
@@ -845,6 +895,49 @@ export const TodayView: React.FC<TodayViewProps> = ({
                 }}
               >
                 确认完成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Delete Timed Task Confirm Dialog */}
+      {deleteConfirmTask && (
+        <div
+          className="planner-dialog-backdrop"
+          role="presentation"
+          onClick={() => setDeleteConfirmTask(null)}
+        >
+          <div
+            className="planner-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-confirm-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="delete-confirm-title" className="planner-dialog-title">
+              确认删除已有计时的任务？
+            </h2>
+            <p className="planner-dialog-desc">
+              「{deleteConfirmTask.title}」已有计时记录，删除后会同步移除关联计时并更新统计数据。
+            </p>
+            <div className="planner-dialog-actions">
+              <button
+                type="button"
+                className="planner-dialog-btn is-secondary"
+                onClick={() => setDeleteConfirmTask(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="planner-dialog-btn is-danger"
+                onClick={() => {
+                  const target = deleteConfirmTask;
+                  setDeleteConfirmTask(null);
+                  onDeleteTask(target.id);
+                }}
+              >
+                确认删除
               </button>
             </div>
           </div>

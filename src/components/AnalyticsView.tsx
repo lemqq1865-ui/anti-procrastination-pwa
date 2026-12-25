@@ -563,6 +563,39 @@ export function AnalyticsView({
         )}
       </section>
 
+      {/* Tag Focus Breakdown */}
+      {report.tagDistribution.length > 0 && (
+        <section className="analytics-card" aria-label="标签耗时分布">
+          <div className="analytics-card-header">
+            <div>
+              <h2 className="analytics-card-title">标签耗时分布</h2>
+              <p className="analytics-card-desc">查看当前周期的时间实际花在哪些方向</p>
+            </div>
+          </div>
+          <ul className="tag-dist-list">
+            {report.tagDistribution.map((item) => {
+              const pct = Math.round(item.share * 100);
+              return (
+                <li key={item.tag} className="tag-dist-item">
+                  <div className="tag-dist-row">
+                    <span className="tag-dist-name">{item.tag}</span>
+                    <span className="tag-dist-meta tabular-nums">
+                      {formatDurationCompact(item.totalMs)} · {pct}%（{item.sessionCount}次）
+                    </span>
+                  </div>
+                  <div className="tag-dist-track" aria-hidden="true">
+                    <div
+                      className="tag-dist-fill"
+                      style={{ width: `${Math.max(4, pct)}%` }}
+                    />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* Annual Focus Heatmap (52-week scrollable SVG) */}
       <section className="analytics-card" aria-label="年度专注热力图">
         <div className="analytics-card-header">

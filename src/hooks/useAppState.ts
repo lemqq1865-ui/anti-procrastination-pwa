@@ -16,6 +16,7 @@ import {
   exportBackup,
   importBackup,
   loadAllData,
+  postponeTaskToNextDay,
   replaceAllSessions,
   rolloverYesterdayTasks,
   saveTask,
@@ -70,6 +71,16 @@ function generateId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function triggerHaptic(durationMs = 15): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(durationMs);
+    }
+  } catch {
+    // Ignore unsupported platforms
+  }
+}
+
 export function useAppState() {
   const clockAnchorRef = useRef<ClockAnchor>({
     baseMockNow: readMockNowFromEnv(),
@@ -105,6 +116,17 @@ export function useAppState() {
   const todayKey = useMemo(() => toDateKey(now), [now]);
 
   const [selectedDate, setSelectedDate] = useState<DateKey>(() => toDateKey(getNow()));
+  const prevTodayKeyRef = useRef<DateKey>(todayKey);
+
+  // Auto-follow new calendar day if user was viewing yesterday's "today" across midnight
+  useEffect(() => {
+    if (todayKey !== prevTodayKeyRef.current) {
+      if (selectedDateRef.current === prevTodayKeyRef.current) {
+        setSelectedDate(todayKey);
+      }
+      prevTodayKeyRef.current = todayKey;
+    }
+  }, [todayKey]);
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
   const [isLoaded, setIsLoaded] = useState(false);
 
@@ -240,20 +262,52 @@ export function useAppState() {
 
   const onDeleteTask = useCallback(
     (taskId: string) => {
-      const currentNow = getNow();
-      const running = sessionsRef.current.find(
-        (s) => s.taskId === taskId && s.endAt === null
+      const remainingSessions = sessionsRef.current.filter(
+        (s) => s.taskId !== taskId
       );
-      if (running) {
-        const result = toggleTaskTimer(taskId, running.dateKey, sessionsRef.current, currentNow);
-        setSessions(result.sessions);
-        void replaceAllSessions(result.sessions);
+      if (remainingSessions.length !== sessionsRef.current.length) {
+        setSessions(remainingSessions);
+        void replaceAllSessions(remainingSessions);
       }
       setTasks((prev) => prev.filter((t) => t.id !== taskId));
       void deleteTask(taskId);
-      showToast('已删除任务', 'info');
+      showToast('已删除任务及关联计时', 'info');
     },
-    [getNow, showToast]
+    [showToast]
+  );
+
+  const onRestoreTask = useCallback(
+    (taskId: string) => {
+      const target = tasksRef.current.find((t) => t.id === taskId);
+      if (!target || target.status !== 'abandoned') return;
+
+      const restored: TaskItem = {
+        ...target,
+        status: 'active',
+        completedAt: undefined,
+      };
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? restored : t)));
+      void saveTask(restored);
+      showToast(`已恢复「${target.title}」`, 'success');
+    },
+    [showToast]
+  );
+
+  const onMoveTaskTop = useCallback(
+    (taskId: string) => {
+      const target = tasksRef.current.find((t) => t.id === taskId);
+      if (!target) return;
+      const dayTasks = tasksRef.current.filter((t) => t.dateKey === target.dateKey);
+      const minOrder = dayTasks.reduce((min, t) => Math.min(min, t.sortOrder), 0);
+      const updated: TaskItem = {
+        ...target,
+        sortOrder: minOrder - 1,
+      };
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+      void saveTask(updated);
+      showToast(`已置顶「${target.title}」`, 'info');
+    },
+    [showToast]
   );
 
   const onRenameTask = useCallback(
@@ -290,6 +344,7 @@ export function useAppState() {
       );
       setSessions(result.sessions);
       void replaceAllSessions(result.sessions);
+      triggerHaptic(15);
 
       if (result.action === 'discarded_short') {
         showToast('不足 5 秒，未计入计时', 'warn');
@@ -370,6 +425,7 @@ export function useAppState() {
       };
       setTasks((prev) => prev.map((t) => (t.id === taskId ? completed : t)));
       void saveTask(completed);
+      triggerHaptic(22);
       showToast(`已完成「${target.title}」`, 'success');
     },
     [getNow, showToast]
@@ -428,20 +484,22 @@ export function useAppState() {
       }
 
       const nextDate = shiftDateKey(target.dateKey, 1);
-      const nextDayMaxOrder = tasksRef.current
-        .filter((t) => t.dateKey === nextDate)
-        .reduce((max, t) => Math.max(max, t.sortOrder), -1);
+      const copied = postponeTaskToNextDay(
+        target,
+        nextDate,
+        tasksRef.current,
+        currentNow,
+        () => generateId('task')
+      );
 
-      const moved: TaskItem = {
-        ...target,
-        dateKey: nextDate,
-        status: 'active',
-        completedAt: undefined,
-        sortOrder: nextDayMaxOrder + 1,
-      };
-      setTasks((prev) => prev.map((t) => (t.id === taskId ? moved : t)));
-      void saveTask(moved);
-      showToast(`已将「${target.title}」顺延至 ${nextDate}`, 'info');
+      if (!copied) {
+        showToast(`${nextDate} 计划中已有「${target.title}」`, 'info');
+        return;
+      }
+
+      setTasks((prev) => [...prev, copied]);
+      void saveTask(copied);
+      showToast(`已复制「${target.title}」到 ${nextDate}（保留今日计时）`, 'success');
     },
     [getNow, showToast]
   );
@@ -628,6 +686,19 @@ export function useAppState() {
     [showToast]
   );
 
+  const onCopyBackupJson = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    const currentNow = getNow();
+    const backup = await exportBackup(currentNow);
+    const json = JSON.stringify(backup, null, 2);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(json);
+      const message = '已复制备份文本到剪贴板，可粘贴到备忘录保存';
+      showToast(message, 'success');
+      return { ok: true, message };
+    }
+    return { ok: false, message: '当前浏览器不支持剪贴板写入，请使用导出文件' };
+  }, [getNow, showToast]);
+
   const onClearAllData = useCallback(async () => {
     await clearAllData();
     const fresh = await loadAllData();
@@ -659,6 +730,8 @@ export function useAppState() {
     onJumpToDate,
     onAddTask,
     onDeleteTask,
+    onRestoreTask,
+    onMoveTaskTop,
     onRenameTask,
     onToggleTimer,
     onToggleComplete,
@@ -673,6 +746,7 @@ export function useAppState() {
     onTrimActiveSession,
     onDismissLongWarning,
     onExportJson,
+    onCopyBackupJson,
     onImportJson,
     onClearAllData,
   };
