@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="点动日计">
+  <rect width="512" height="512" rx="116" fill="#FAF7F2"/>
+  <rect x="32" y="32" width="448" height="448" rx="96" fill="#FFFFFF" stroke="#E7E0D4" stroke-width="10"/>
+  <rect x="208" y="90" width="96" height="26" rx="13" fill="#D97706"/>
+  <circle cx="256" cy="276" r="134" fill="none" stroke="#1F2937" stroke-width="26"/>
+  <path d="M256 142 A134 134 0 0 1 390 276" fill="none" stroke="#059669" stroke-width="26" stroke-linecap="round"/>
+  <polygon points="234,228 314,276 234,324" fill="#D97706"/>
+</svg>
