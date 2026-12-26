@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   canToggleComplete,
+  compareDateKeys,
   getActiveSession,
+  needsBackupReminder,
   needsZeroTimerConfirm,
   pickIcebreakerTask,
+  resolveEffectiveUnlockHour,
+  scheduleUnlockHourChange,
   shiftDateKey,
   toDateKey,
   toggleTaskTimer,
   trimActiveSession,
 } from '../domain';
 import {
+  DEFAULT_PREFERENCES,
   clearAllData,
   deleteTask,
   deleteTemplate,
@@ -19,11 +24,20 @@ import {
   postponeTaskToNextDay,
   replaceAllSessions,
   rolloverYesterdayTasks,
+  saveDailyNote,
+  savePreferences,
   saveTask,
   saveTasks,
   saveTemplate,
 } from '../storage/db';
-import type { DateKey, TaskItem, TaskTemplate, TimerSession } from '../types';
+import type {
+  DailyNote,
+  DateKey,
+  TaskItem,
+  TaskTemplate,
+  TimerSession,
+  UserPreferences,
+} from '../types';
 
 declare global {
   interface Window {
@@ -133,6 +147,10 @@ export function useAppState() {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [sessions, setSessions] = useState<TimerSession[]>([]);
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
+  const [notes, setNotes] = useState<DailyNote[]>([]);
+  const [preferences, setPreferences] = useState<UserPreferences>(() => ({
+    ...DEFAULT_PREFERENCES,
+  }));
 
   const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -142,6 +160,7 @@ export function useAppState() {
   const tasksRef = useRef<TaskItem[]>(tasks);
   const sessionsRef = useRef<TimerSession[]>(sessions);
   const templatesRef = useRef<TaskTemplate[]>(templates);
+  const preferencesRef = useRef<UserPreferences>(preferences);
   const selectedDateRef = useRef<DateKey>(selectedDate);
   const toastTimerRef = useRef<number | null>(null);
   const toastSeqRef = useRef(0);
@@ -149,6 +168,7 @@ export function useAppState() {
   tasksRef.current = tasks;
   sessionsRef.current = sessions;
   templatesRef.current = templates;
+  preferencesRef.current = preferences;
   selectedDateRef.current = selectedDate;
 
   const showToast = useCallback(
@@ -176,6 +196,8 @@ export function useAppState() {
         setTasks(snapshot.tasks);
         setSessions(snapshot.sessions);
         setTemplates(snapshot.templates);
+        setNotes(snapshot.notes);
+        setPreferences(snapshot.preferences);
         setIsLoaded(true);
       })
       .catch(() => {
@@ -188,6 +210,32 @@ export function useAppState() {
 
   const activeSession = useMemo(() => getActiveSession(sessions), [sessions]);
   const isTimerRunning = activeSession !== null;
+  const effectiveUnlockHour = useMemo(
+    () => resolveEffectiveUnlockHour(preferences, now),
+    [preferences, now]
+  );
+  const showBackupDot = useMemo(
+    () => needsBackupReminder(preferences, tasks, sessions, now),
+    [preferences, tasks, sessions, now]
+  );
+
+  // Promote scheduled unlock-hour change cleanly once its effective date arrives
+  useEffect(() => {
+    if (
+      preferences.pendingUnlockHour !== undefined &&
+      preferences.pendingUnlockEffectiveDate !== undefined &&
+      compareDateKeys(todayKey, preferences.pendingUnlockEffectiveDate) >= 0
+    ) {
+      const promoted: UserPreferences = {
+        ...preferences,
+        unlockHour: preferences.pendingUnlockHour,
+        pendingUnlockHour: undefined,
+        pendingUnlockEffectiveDate: undefined,
+      };
+      setPreferences(promoted);
+      void savePreferences(promoted);
+    }
+  }, [preferences, todayKey]);
 
   // Reset long-running warning dismissal whenever active session changes
   useEffect(() => {
@@ -233,13 +281,14 @@ export function useAppState() {
   }, []);
 
   const onAddTask = useCallback(
-    (title: string, tag?: string) => {
+    (title: string, tag?: string, firstStep?: string, targetDateKey?: DateKey) => {
       const cleanTitle = title.trim();
       if (!cleanTitle) return;
 
       const currentNow = getNow();
-      const dateKey = selectedDateRef.current;
+      const dateKey = targetDateKey ?? selectedDateRef.current;
       const cleanTag = tag?.trim() ? tag.trim() : undefined;
+      const cleanFirstStep = firstStep?.trim() ? firstStep.trim() : undefined;
       const dayTasks = tasksRef.current.filter((t) => t.dateKey === dateKey);
       const nextSortOrder =
         dayTasks.reduce((max, t) => Math.max(max, t.sortOrder), -1) + 1;
@@ -249,6 +298,7 @@ export function useAppState() {
         dateKey,
         title: cleanTitle,
         tag: cleanTag,
+        firstStep: cleanFirstStep,
         status: 'active',
         createdAt: currentNow,
         sortOrder: nextSortOrder,
@@ -258,6 +308,27 @@ export function useAppState() {
       void saveTask(newTask);
     },
     [getNow]
+  );
+
+  const onAddTomorrowTask = useCallback(
+    (title: string) => {
+      const cleanTitle = title.trim();
+      if (!cleanTitle) return;
+      const currentNow = getNow();
+      const tomorrowKey = shiftDateKey(toDateKey(currentNow), 1);
+      const exists = tasksRef.current.some(
+        (t) =>
+          t.dateKey === tomorrowKey &&
+          t.title.trim().toLowerCase() === cleanTitle.toLowerCase()
+      );
+      if (exists) {
+        showToast(`明天计划中已有「${cleanTitle}」`, 'info');
+        return;
+      }
+      onAddTask(cleanTitle, undefined, undefined, tomorrowKey);
+      showToast(`已加入明日计划「${cleanTitle}」`, 'success');
+    },
+    [getNow, onAddTask, showToast]
   );
 
   const onDeleteTask = useCallback(
@@ -311,7 +382,7 @@ export function useAppState() {
   );
 
   const onRenameTask = useCallback(
-    (taskId: string, newTitle: string, newTag?: string) => {
+    (taskId: string, newTitle: string, newTag?: string, newFirstStep?: string) => {
       const cleanTitle = newTitle.trim();
       if (!cleanTitle) return;
       const existing = tasksRef.current.find((t) => t.id === taskId);
@@ -321,6 +392,12 @@ export function useAppState() {
         ...existing,
         title: cleanTitle,
         tag: newTag !== undefined ? (newTag.trim() ? newTag.trim() : undefined) : existing.tag,
+        firstStep:
+          newFirstStep !== undefined
+            ? newFirstStep.trim()
+              ? newFirstStep.trim()
+              : undefined
+            : existing.firstStep,
       };
 
       setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
@@ -335,6 +412,20 @@ export function useAppState() {
       setNow(currentNow);
       const target = tasksRef.current.find((t) => t.id === taskId);
       if (!target) return;
+
+      const isAlreadyRunning = sessionsRef.current.some(
+        (s) => s.taskId === taskId && s.endAt === null
+      );
+      const currentToday = toDateKey(currentNow);
+      if (!isAlreadyRunning && target.dateKey !== currentToday) {
+        const cmp = compareDateKeys(target.dateKey, currentToday);
+        if (cmp > 0) {
+          showToast('未来日期仅支持列计划，当天才可开始计时', 'warn');
+        } else {
+          showToast('历史日期不支持重新计时，如需继续做请点「顺延到今天」', 'warn');
+        }
+        return;
+      }
 
       const result = toggleTaskTimer(
         taskId,
@@ -373,10 +464,11 @@ export function useAppState() {
       const target = tasksRef.current.find((t) => t.id === taskId);
       if (!target) return;
 
-      const lock = canToggleComplete(target.dateKey, currentNow);
+      const unlockHour = resolveEffectiveUnlockHour(preferencesRef.current, currentNow);
+      const lock = canToggleComplete(target.dateKey, currentNow, unlockHour);
       if (!lock.allowed) {
         if (lock.reason === 'before_20') {
-          showToast('每天 20:00 后开放今日完成结算，先点任务条开始计时', 'warn');
+          showToast(`每天 ${unlockHour}:00 后开放今日完成结算，先点任务条开始计时`, 'warn');
         } else {
           showToast('未来日期暂不可标记完成', 'warn');
         }
@@ -483,7 +575,11 @@ export function useAppState() {
         void replaceAllSessions(paused.sessions);
       }
 
-      const nextDate = shiftDateKey(target.dateKey, 1);
+      const currentToday = toDateKey(currentNow);
+      const nextDate =
+        compareDateKeys(target.dateKey, currentToday) < 0
+          ? currentToday
+          : shiftDateKey(target.dateKey, 1);
       const copied = postponeTaskToNextDay(
         target,
         nextDate,
@@ -499,7 +595,12 @@ export function useAppState() {
 
       setTasks((prev) => [...prev, copied]);
       void saveTask(copied);
-      showToast(`已复制「${target.title}」到 ${nextDate}（保留今日计时）`, 'success');
+      showToast(
+        nextDate === currentToday
+          ? `已顺延「${target.title}」到今天`
+          : `已复制「${target.title}」到 ${nextDate}（保留今日计时）`,
+        'success'
+      );
     },
     [getNow, showToast]
   );
@@ -560,6 +661,15 @@ export function useAppState() {
 
   const onImportTemplate = useCallback(
     (template: TaskTemplate) => {
+      const dateKey = selectedDateRef.current;
+      const normalized = template.title.trim().toLowerCase();
+      const exists = tasksRef.current.some(
+        (t) => t.dateKey === dateKey && t.title.trim().toLowerCase() === normalized
+      );
+      if (exists) {
+        showToast(`当日计划中已有「${template.title}」`, 'info');
+        return;
+      }
       onAddTask(template.title, template.tag);
       showToast(`已从模板加入「${template.title}」`, 'success');
     },
@@ -651,6 +761,61 @@ export function useAppState() {
     setLongWarningDismissed(true);
   }, []);
 
+  const onSaveDailyNote = useCallback(
+    (dateKey: DateKey, text: string) => {
+      const currentNow = getNow();
+      const clean = text.trim();
+      const note: DailyNote = { dateKey, text: clean, updatedAt: currentNow };
+      setNotes((prev) => {
+        const others = prev.filter((n) => n.dateKey !== dateKey);
+        return clean ? [...others, note] : others;
+      });
+      void saveDailyNote(note);
+    },
+    [getNow]
+  );
+
+  const onUpdateDailyGoal = useCallback(
+    (minutes: number) => {
+      const clamped = Math.max(5, Math.min(480, Math.round(minutes)));
+      const next: UserPreferences = {
+        ...preferencesRef.current,
+        dailyGoalMinutes: clamped,
+      };
+      setPreferences(next);
+      void savePreferences(next);
+      showToast(`每日保底专注线已设为 ${clamped} 分钟`, 'success');
+    },
+    [showToast]
+  );
+
+  const onScheduleUnlockHour = useCallback(
+    (hour: number) => {
+      const currentNow = getNow();
+      const next = scheduleUnlockHourChange(preferencesRef.current, hour, currentNow);
+      setPreferences(next);
+      void savePreferences(next);
+      if (next.pendingUnlockHour !== undefined && next.pendingUnlockEffectiveDate) {
+        showToast(
+          `结算时间已预约改为 ${next.pendingUnlockHour}:00，明天（${next.pendingUnlockEffectiveDate}）生效`,
+          'info'
+        );
+      } else {
+        showToast(`保持当前每日 ${next.unlockHour}:00 解锁结算`, 'info');
+      }
+    },
+    [getNow, showToast]
+  );
+
+  const markBackupDone = useCallback((timestamp: number) => {
+    const next: UserPreferences = {
+      ...preferencesRef.current,
+      lastBackupAt: timestamp,
+    };
+    setPreferences(next);
+    void savePreferences(next);
+  }, []);
+
   const onExportJson = useCallback(async () => {
     const currentNow = getNow();
     const backup = await exportBackup(currentNow);
@@ -664,8 +829,9 @@ export function useAppState() {
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    markBackupDone(currentNow);
     showToast('已导出 JSON 备份文件', 'success');
-  }, [getNow, showToast]);
+  }, [getNow, markBackupDone, showToast]);
 
   const onImportJson = useCallback(
     async (jsonText: string): Promise<{ ok: boolean; message: string }> => {
@@ -674,6 +840,10 @@ export function useAppState() {
         setTasks(imported.tasks);
         setSessions(imported.sessions);
         setTemplates(imported.templates);
+        setNotes(imported.notes ?? []);
+        if (imported.preferences) {
+          setPreferences(imported.preferences);
+        }
         const message = `恢复成功：${imported.tasks.length} 项任务，${imported.sessions.length} 条计时记录`;
         showToast(message, 'success');
         return { ok: true, message };
@@ -692,12 +862,13 @@ export function useAppState() {
     const json = JSON.stringify(backup, null, 2);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(json);
+      markBackupDone(currentNow);
       const message = '已复制备份文本到剪贴板，可粘贴到备忘录保存';
       showToast(message, 'success');
       return { ok: true, message };
     }
     return { ok: false, message: '当前浏览器不支持剪贴板写入，请使用导出文件' };
-  }, [getNow, showToast]);
+  }, [getNow, markBackupDone, showToast]);
 
   const onClearAllData = useCallback(async () => {
     await clearAllData();
@@ -705,6 +876,8 @@ export function useAppState() {
     setTasks(fresh.tasks);
     setSessions(fresh.sessions);
     setTemplates(fresh.templates);
+    setNotes(fresh.notes);
+    setPreferences(fresh.preferences);
     setLongWarningDismissed(false);
     showToast('已清空全部本地数据', 'info');
   }, [showToast]);
@@ -719,6 +892,10 @@ export function useAppState() {
     tasks,
     sessions,
     templates,
+    notes,
+    preferences,
+    effectiveUnlockHour,
+    showBackupDot,
     activeSession,
     isTemplatesOpen,
     setIsTemplatesOpen,
@@ -729,6 +906,7 @@ export function useAppState() {
     onSelectDate,
     onJumpToDate,
     onAddTask,
+    onAddTomorrowTask,
     onDeleteTask,
     onRestoreTask,
     onMoveTaskTop,
@@ -745,6 +923,9 @@ export function useAppState() {
     onDeleteTemplate,
     onTrimActiveSession,
     onDismissLongWarning,
+    onSaveDailyNote,
+    onUpdateDailyGoal,
+    onScheduleUnlockHour,
     onExportJson,
     onCopyBackupJson,
     onImportJson,

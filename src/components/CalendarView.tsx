@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { DateKey, TaskItem, TimerSession } from '../types';
+import type { DailyNote, DateKey, TaskItem, TimerSession } from '../types';
 import {
   formatDateParts,
   formatDurationCompact,
@@ -8,7 +8,11 @@ import {
   parseDateKey,
 } from '../domain/dateUtils';
 import { getHeatmapLevel } from '../domain/analyticsEngine';
-import { MIN_VALID_SESSION_MS, splitSessionAcrossMidnights } from '../domain/timerEngine';
+import {
+  MIN_VALID_SESSION_MS,
+  getRootSessionId,
+  splitSessionAcrossMidnights,
+} from '../domain/timerEngine';
 
 export interface CalendarViewProps {
   selectedDate: DateKey;
@@ -16,6 +20,7 @@ export interface CalendarViewProps {
   now: number;
   tasks: TaskItem[];
   sessions: TimerSession[];
+  notes?: DailyNote[];
   onPickDateAndGoToday: (dateKey: DateKey) => void;
 }
 
@@ -37,6 +42,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   now,
   tasks,
   sessions,
+  notes = [],
   onPickDateAndGoToday,
 }) => {
   const initial = parseDateKey(selectedDate);
@@ -54,11 +60,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setFocusedDate(selectedDate);
   }, [selectedDate]);
 
-  /** Per-day total focus duration (ms), honoring >=5s filter and midnight splitting. */
+  /** Per-day total focus duration (ms), honoring root-session >=5s filter and midnight splitting. */
   const focusByDate = useMemo(() => {
     const map = new Map<DateKey, number>();
+    const rootTotals = new Map<string, { totalMs: number; running: boolean }>();
+    for (const session of sessions) {
+      const rootId = getRootSessionId(session.id);
+      const entry = rootTotals.get(rootId) ?? { totalMs: 0, running: false };
+      if (session.endAt === null) {
+        entry.totalMs += Math.max(0, now - session.startAt);
+        entry.running = true;
+      } else {
+        entry.totalMs += Math.max(0, session.endAt - session.startAt);
+      }
+      rootTotals.set(rootId, entry);
+    }
 
     for (const session of sessions) {
+      const root = rootTotals.get(getRootSessionId(session.id));
+      if (!root) continue;
       if (session.endAt === null) {
         const elapsed = Math.max(0, now - session.startAt);
         if (elapsed <= 0) continue;
@@ -70,8 +90,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           }
         }
       } else {
-        const total = Math.max(0, session.endAt - session.startAt);
-        if (total < MIN_VALID_SESSION_MS) continue;
+        if (!root.running && root.totalMs < MIN_VALID_SESSION_MS) continue;
         for (const seg of splitSessionAcrossMidnights(session, session.endAt)) {
           const segEnd = seg.endAt ?? session.endAt;
           const dur = Math.max(0, segEnd - seg.startAt);
@@ -165,12 +184,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       abandoned: 0,
       tasks: [],
     };
+    const noteText = notes.find((n) => n.dateKey === focusedDate)?.text ?? '';
     return {
       label: `${parsed.year}年${parsed.month}月${parsed.day}日`,
       dayMs,
       taskInfo,
+      noteText,
     };
-  }, [focusedDate, focusByDate, tasksByDate]);
+  }, [focusedDate, focusByDate, tasksByDate, notes]);
 
   const stepMonth = (delta: number) => {
     const next = new Date(viewYear, viewMonth - 1 + delta, 1);
@@ -370,6 +391,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   </li>
                 )}
               </ul>
+            )}
+
+            {focusedSummary.noteText && (
+              <p className="calendar-summary-note">
+                复盘：{focusedSummary.noteText}
+              </p>
             )}
 
             <button

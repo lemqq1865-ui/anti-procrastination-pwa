@@ -1,21 +1,31 @@
 import type {
   AppBackup,
   AppDataSnapshot,
+  DailyNote,
   DateKey,
   TaskItem,
   TaskStatus,
   TaskTemplate,
   TimerSession,
+  UserPreferences,
 } from '../types';
 
 export const DB_NAME = 'anti_procrastination_db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 const STORE_TASKS = 'tasks';
 const STORE_SESSIONS = 'sessions';
 const STORE_TEMPLATES = 'templates';
+const STORE_NOTES = 'notes';
+const STORE_META = 'meta';
+const META_PREFS_KEY = 'preferences';
 const FALLBACK_KEY = 'anti_procrastination_pwa_fallback_v1';
 const SEEDED_KEY = 'anti_procrastination_pwa_seeded_v1';
+
+export const DEFAULT_PREFERENCES: UserPreferences = {
+  dailyGoalMinutes: 30,
+  unlockHour: 20,
+};
 
 export const DEFAULT_TEMPLATES: TaskTemplate[] = [
   { id: 'tpl_core_work', title: '核心工作推进', tag: '深度', group: '工作' },
@@ -25,7 +35,62 @@ export const DEFAULT_TEMPLATES: TaskTemplate[] = [
   { id: 'tpl_tiny_start', title: '完成最小启动第一步', tag: '破冰', group: '启动' },
 ];
 
-type StoreName = typeof STORE_TASKS | typeof STORE_SESSIONS | typeof STORE_TEMPLATES;
+type StoreName =
+  | typeof STORE_TASKS
+  | typeof STORE_SESSIONS
+  | typeof STORE_TEMPLATES
+  | typeof STORE_NOTES
+  | typeof STORE_META;
+
+interface MetaRecord {
+  key: string;
+  value: UserPreferences;
+}
+
+function normalizePreferences(raw?: Partial<UserPreferences> | null): UserPreferences {
+  const dailyGoalMinutes =
+    typeof raw?.dailyGoalMinutes === 'number' &&
+    Number.isFinite(raw.dailyGoalMinutes) &&
+    raw.dailyGoalMinutes >= 5 &&
+    raw.dailyGoalMinutes <= 480
+      ? Math.round(raw.dailyGoalMinutes)
+      : DEFAULT_PREFERENCES.dailyGoalMinutes;
+
+  const unlockHour =
+    typeof raw?.unlockHour === 'number' &&
+    Number.isFinite(raw.unlockHour) &&
+    raw.unlockHour >= 18 &&
+    raw.unlockHour <= 23
+      ? Math.round(raw.unlockHour)
+      : DEFAULT_PREFERENCES.unlockHour;
+
+  const pendingUnlockHour =
+    typeof raw?.pendingUnlockHour === 'number' &&
+    Number.isFinite(raw.pendingUnlockHour) &&
+    raw.pendingUnlockHour >= 18 &&
+    raw.pendingUnlockHour <= 23
+      ? Math.round(raw.pendingUnlockHour)
+      : undefined;
+
+  const pendingUnlockEffectiveDate =
+    typeof raw?.pendingUnlockEffectiveDate === 'string' &&
+    DATE_KEY_RE.test(raw.pendingUnlockEffectiveDate)
+      ? raw.pendingUnlockEffectiveDate
+      : undefined;
+
+  const lastBackupAt =
+    typeof raw?.lastBackupAt === 'number' && Number.isFinite(raw.lastBackupAt)
+      ? raw.lastBackupAt
+      : undefined;
+
+  return {
+    dailyGoalMinutes,
+    unlockHour,
+    pendingUnlockHour: pendingUnlockEffectiveDate ? pendingUnlockHour : undefined,
+    pendingUnlockEffectiveDate: pendingUnlockHour !== undefined ? pendingUnlockEffectiveDate : undefined,
+    lastBackupAt,
+  };
+}
 
 const VALID_STATUSES: ReadonlySet<string> = new Set<TaskStatus>([
   'active',
@@ -66,6 +131,8 @@ function readFallbackSnapshot(): { data: AppDataSnapshot; seeded: boolean } {
             tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
             sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
             templates: Array.isArray(parsed.templates) ? parsed.templates : [],
+            notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+            preferences: normalizePreferences(parsed.preferences),
           },
           seeded,
         };
@@ -73,17 +140,34 @@ function readFallbackSnapshot(): { data: AppDataSnapshot; seeded: boolean } {
         // Fall through to empty snapshot
       }
     }
-    return { data: { tasks: [], sessions: [], templates: [] }, seeded };
+    return {
+      data: {
+        tasks: [],
+        sessions: [],
+        templates: [],
+        notes: [],
+        preferences: { ...DEFAULT_PREFERENCES },
+      },
+      seeded,
+    };
   }
 
   if (!memorySnapshot) {
-    memorySnapshot = { tasks: [], sessions: [], templates: [] };
+    memorySnapshot = {
+      tasks: [],
+      sessions: [],
+      templates: [],
+      notes: [],
+      preferences: { ...DEFAULT_PREFERENCES },
+    };
   }
   return {
     data: {
       tasks: memorySnapshot.tasks.slice(),
       sessions: memorySnapshot.sessions.slice(),
       templates: memorySnapshot.templates.slice(),
+      notes: memorySnapshot.notes.slice(),
+      preferences: { ...memorySnapshot.preferences },
     },
     seeded: memorySeeded,
   };
@@ -103,6 +187,8 @@ function writeFallbackSnapshot(data: AppDataSnapshot, seeded = true): void {
     tasks: data.tasks.slice(),
     sessions: data.sessions.slice(),
     templates: data.templates.slice(),
+    notes: data.notes.slice(),
+    preferences: { ...data.preferences },
   };
   memorySeeded = seeded;
 }
@@ -120,6 +206,12 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_TEMPLATES)) {
         db.createObjectStore(STORE_TEMPLATES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_NOTES)) {
+        db.createObjectStore(STORE_NOTES, { keyPath: 'dateKey' });
+      }
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        db.createObjectStore(STORE_META, { keyPath: 'key' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -181,16 +273,18 @@ function upsertById<T extends { id: string }>(list: T[], incoming: T[]): T[] {
   return Array.from(map.values());
 }
 
-/** Load all tasks, sessions, and templates; seeds default Chinese templates on first launch. */
+/** Load all tasks, sessions, templates, notes, and preferences; seeds default Chinese templates on first launch. */
 export async function loadAllData(): Promise<AppDataSnapshot> {
   if (hasIndexedDB()) {
     try {
       const db = await openDatabase();
       try {
-        const [tasks, sessions, existingTemplates] = await Promise.all([
+        const [tasks, sessions, existingTemplates, notes, metaRecords] = await Promise.all([
           idbGetAll<TaskItem>(db, STORE_TASKS),
           idbGetAll<TimerSession>(db, STORE_SESSIONS),
           idbGetAll<TaskTemplate>(db, STORE_TEMPLATES),
+          idbGetAll<DailyNote>(db, STORE_NOTES),
+          idbGetAll<MetaRecord>(db, STORE_META),
         ]);
 
         let templates = existingTemplates;
@@ -202,7 +296,14 @@ export async function loadAllData(): Promise<AppDataSnapshot> {
             localStorage.setItem(SEEDED_KEY, '1');
           }
         }
-        return { tasks, sessions, templates };
+        const prefRec = metaRecords.find((m) => m.key === META_PREFS_KEY);
+        return {
+          tasks,
+          sessions,
+          templates,
+          notes,
+          preferences: normalizePreferences(prefRec?.value),
+        };
       } finally {
         db.close();
       }
@@ -343,7 +444,59 @@ export async function deleteTemplate(templateId: string): Promise<void> {
   writeFallbackSnapshot(data, true);
 }
 
+export async function saveDailyNote(note: DailyNote): Promise<void> {
+  const cleanText = note.text.trim();
+  if (hasIndexedDB()) {
+    try {
+      const db = await openDatabase();
+      try {
+        if (!cleanText) {
+          await idbDelete(db, STORE_NOTES, note.dateKey);
+        } else {
+          await idbPutMany(db, STORE_NOTES, [{ ...note, text: cleanText }]);
+        }
+        return;
+      } finally {
+        db.close();
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  const { data } = readFallbackSnapshot();
+  if (!cleanText) {
+    data.notes = data.notes.filter((n) => n.dateKey !== note.dateKey);
+  } else {
+    const others = data.notes.filter((n) => n.dateKey !== note.dateKey);
+    data.notes = [...others, { ...note, text: cleanText }];
+  }
+  writeFallbackSnapshot(data, true);
+}
+
+export async function savePreferences(preferences: UserPreferences): Promise<void> {
+  const normalized = normalizePreferences(preferences);
+  if (hasIndexedDB()) {
+    try {
+      const db = await openDatabase();
+      try {
+        await idbPutMany<MetaRecord>(db, STORE_META, [
+          { key: META_PREFS_KEY, value: normalized },
+        ]);
+        return;
+      } finally {
+        db.close();
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  const { data } = readFallbackSnapshot();
+  data.preferences = normalized;
+  writeFallbackSnapshot(data, true);
+}
+
 export async function replaceAllData(snapshot: AppDataSnapshot): Promise<void> {
+  const normalizedPrefs = normalizePreferences(snapshot.preferences);
   if (hasIndexedDB()) {
     try {
       const db = await openDatabase();
@@ -352,6 +505,10 @@ export async function replaceAllData(snapshot: AppDataSnapshot): Promise<void> {
           idbReplaceStore(db, STORE_TASKS, snapshot.tasks),
           idbReplaceStore(db, STORE_SESSIONS, snapshot.sessions),
           idbReplaceStore(db, STORE_TEMPLATES, snapshot.templates),
+          idbReplaceStore(db, STORE_NOTES, snapshot.notes),
+          idbReplaceStore<MetaRecord>(db, STORE_META, [
+            { key: META_PREFS_KEY, value: normalizedPrefs },
+          ]),
         ]);
         if (hasLocalStorage()) {
           localStorage.setItem(SEEDED_KEY, '1');
@@ -364,7 +521,7 @@ export async function replaceAllData(snapshot: AppDataSnapshot): Promise<void> {
       // Fallback below
     }
   }
-  writeFallbackSnapshot(snapshot, true);
+  writeFallbackSnapshot({ ...snapshot, preferences: normalizedPrefs }, true);
 }
 
 export async function clearAllData(): Promise<void> {
@@ -376,6 +533,8 @@ export async function clearAllData(): Promise<void> {
           idbReplaceStore(db, STORE_TASKS, []),
           idbReplaceStore(db, STORE_SESSIONS, []),
           idbReplaceStore(db, STORE_TEMPLATES, []),
+          idbReplaceStore(db, STORE_NOTES, []),
+          idbReplaceStore(db, STORE_META, []),
         ]);
       } finally {
         db.close();
@@ -384,7 +543,16 @@ export async function clearAllData(): Promise<void> {
       // Ignore IDB clear failure
     }
   }
-  writeFallbackSnapshot({ tasks: [], sessions: [], templates: [] }, false);
+  writeFallbackSnapshot(
+    {
+      tasks: [],
+      sessions: [],
+      templates: [],
+      notes: [],
+      preferences: { ...DEFAULT_PREFERENCES },
+    },
+    false
+  );
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -397,6 +565,7 @@ function isValidTask(value: unknown): value is TaskItem {
   if (typeof value.dateKey !== 'string' || !DATE_KEY_RE.test(value.dateKey)) return false;
   if (typeof value.title !== 'string') return false;
   if (value.tag !== undefined && typeof value.tag !== 'string') return false;
+  if (value.firstStep !== undefined && typeof value.firstStep !== 'string') return false;
   if (typeof value.status !== 'string' || !VALID_STATUSES.has(value.status)) return false;
   if (value.completedAt !== undefined && typeof value.completedAt !== 'number') return false;
   if (typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt)) return false;
@@ -425,6 +594,14 @@ function isValidTemplate(value: unknown): value is TaskTemplate {
   if (typeof value.title !== 'string') return false;
   if (value.tag !== undefined && typeof value.tag !== 'string') return false;
   if (typeof value.group !== 'string') return false;
+  return true;
+}
+
+function isValidNote(value: unknown): value is DailyNote {
+  if (!isObject(value)) return false;
+  if (typeof value.dateKey !== 'string' || !DATE_KEY_RE.test(value.dateKey)) return false;
+  if (typeof value.text !== 'string') return false;
+  if (typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt)) return false;
   return true;
 }
 
@@ -461,6 +638,15 @@ export function validateBackup(raw: unknown): BackupValidationResult {
   if (!Array.isArray(parsed.templates) || !parsed.templates.every(isValidTemplate)) {
     return { valid: false, error: 'templates 字段格式无效' };
   }
+  if (
+    parsed.notes !== undefined &&
+    (!Array.isArray(parsed.notes) || !parsed.notes.every(isValidNote))
+  ) {
+    return { valid: false, error: 'notes 字段格式无效' };
+  }
+  if (parsed.preferences !== undefined && !isObject(parsed.preferences)) {
+    return { valid: false, error: 'preferences 字段格式无效' };
+  }
 
   return {
     valid: true,
@@ -470,6 +656,10 @@ export function validateBackup(raw: unknown): BackupValidationResult {
       tasks: parsed.tasks,
       sessions: parsed.sessions,
       templates: parsed.templates,
+      notes: parsed.notes,
+      preferences: parsed.preferences
+        ? normalizePreferences(parsed.preferences as Partial<UserPreferences>)
+        : undefined,
     },
   };
 }
@@ -483,6 +673,8 @@ export async function exportBackup(now: number = Date.now()): Promise<AppBackup>
     tasks: snapshot.tasks,
     sessions: snapshot.sessions,
     templates: snapshot.templates,
+    notes: snapshot.notes,
+    preferences: snapshot.preferences,
   };
 }
 
@@ -496,6 +688,8 @@ export async function importBackup(raw: string | unknown): Promise<AppBackup> {
     tasks: validation.data.tasks,
     sessions: validation.data.sessions,
     templates: validation.data.templates,
+    notes: validation.data.notes ?? [],
+    preferences: normalizePreferences(validation.data.preferences),
   });
   return validation.data;
 }
@@ -548,6 +742,7 @@ export function rolloverYesterdayTasks(
       dateKey: todayKey,
       title: source.title,
       tag: source.tag,
+      firstStep: source.firstStep,
       status: 'active',
       createdAt: now,
       sortOrder: nextSortOrder,
@@ -588,6 +783,7 @@ export function postponeTaskToNextDay(
     dateKey: targetDateKey,
     title: source.title.trim(),
     tag: source.tag,
+    firstStep: source.firstStep,
     status: 'active',
     createdAt: now,
     sortOrder: nextSortOrder,

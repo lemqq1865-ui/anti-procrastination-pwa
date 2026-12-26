@@ -616,6 +616,82 @@
   resize: vertical;
 }
 
+/* Preferences Controls in SettingsModal */
+.settings-pref-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: var(--space-2);
+}
+
+.settings-pref-block + .settings-pref-block {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border);
+}
+
+.settings-pref-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.settings-pref-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.settings-pref-val {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--color-accent-amber);
+}
+
+.settings-pill-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.settings-pill-btn {
+  min-height: 40px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.settings-pill-btn.is-active {
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+  color: #FFFFFF;
+}
+
+.settings-pending-note {
+  margin: 2px 0 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-amber-soft);
+  color: #92400E;
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.settings-backup-alert {
+  margin: 0 0 var(--space-2);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-soft);
+  border: 1px solid #FCA5A5;
+  color: var(--color-danger);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
 .fakeplan-item {
   display: flex;
   align-items: flex-start;

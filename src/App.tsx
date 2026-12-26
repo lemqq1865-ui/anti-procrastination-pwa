@@ -63,8 +63,8 @@ export default function App() {
               type="button"
               className="app-icon-btn"
               onClick={() => state.setIsSettingsOpen(true)}
-              aria-label="设置与备份"
-              title="设置与备份"
+              aria-label={state.showBackupDot ? '设置与备份（建议备份）' : '设置与备份'}
+              title={state.showBackupDot ? '超过 7 天未备份，点击备份' : '设置与备份'}
             >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
                 <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="2" />
@@ -76,6 +76,9 @@ export default function App() {
                   strokeLinejoin="round"
                 />
               </svg>
+              {state.showBackupDot && (
+                <span className="app-icon-dot" aria-hidden="true" />
+              )}
             </button>
           </div>
         </header>
@@ -92,8 +95,12 @@ export default function App() {
                   now={state.now}
                   tasks={state.tasks}
                   sessions={state.sessions}
+                  notes={state.notes}
+                  dailyGoalMinutes={state.preferences.dailyGoalMinutes}
+                  unlockHour={state.effectiveUnlockHour}
                   onSelectDate={state.onSelectDate}
                   onAddTask={state.onAddTask}
+                  onAddTomorrowTask={state.onAddTomorrowTask}
                   onDeleteTask={state.onDeleteTask}
                   onRestoreTask={state.onRestoreTask}
                   onMoveTaskTop={state.onMoveTaskTop}
@@ -107,6 +114,7 @@ export default function App() {
                   onOpenTemplates={() => state.setIsTemplatesOpen(true)}
                   onTrimActiveSession={state.onTrimActiveSession}
                   onDismissLongWarning={state.onDismissLongWarning}
+                  onSaveDailyNote={state.onSaveDailyNote}
                   longWarningDismissed={state.longWarningDismissed}
                 />
               )}
@@ -118,6 +126,7 @@ export default function App() {
                   now={state.now}
                   tasks={state.tasks}
                   sessions={state.sessions}
+                  notes={state.notes}
                   onPickDateAndGoToday={state.onJumpToDate}
                 />
               )}
@@ -204,6 +213,11 @@ export default function App() {
         <SettingsModal
           isOpen={state.isSettingsOpen}
           onClose={() => state.setIsSettingsOpen(false)}
+          preferences={state.preferences}
+          effectiveUnlockHour={state.effectiveUnlockHour}
+          showBackupDot={state.showBackupDot}
+          onUpdateDailyGoal={state.onUpdateDailyGoal}
+          onScheduleUnlockHour={state.onScheduleUnlockHour}
           onExportJson={state.onExportJson}
           onCopyBackupJson={state.onCopyBackupJson}
           onImportJson={state.onImportJson}

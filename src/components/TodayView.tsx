@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { DateKey, TaskItem, TimerSession } from '../types';
+import type { DailyNote, DateKey, TaskItem, TimerSession } from '../types';
 import {
   compareDateKeys,
   formatDurationClock,
@@ -7,7 +7,12 @@ import {
   parseDateKey,
   shiftDateKey,
 } from '../domain/dateUtils';
-import { canToggleComplete, needsZeroTimerConfirm } from '../domain/lockRules';
+import {
+  COMPLETE_UNLOCK_HOUR,
+  DEFAULT_DAILY_GOAL_MINUTES,
+  canToggleComplete,
+  needsZeroTimerConfirm,
+} from '../domain/lockRules';
 import { getForgotPauseWarning, getTaskStats } from '../domain/timerEngine';
 import { rolloverYesterdayTasks } from '../storage/db';
 
@@ -17,12 +22,16 @@ export interface TodayViewProps {
   now: number;
   tasks: TaskItem[];
   sessions: TimerSession[];
+  notes: DailyNote[];
+  dailyGoalMinutes?: number;
+  unlockHour?: number;
   onSelectDate: (dateKey: DateKey) => void;
-  onAddTask: (title: string, tag?: string) => void;
+  onAddTask: (title: string, tag?: string, firstStep?: string) => void;
+  onAddTomorrowTask: (title: string) => void;
   onDeleteTask: (taskId: string) => void;
   onRestoreTask: (taskId: string) => void;
   onMoveTaskTop: (taskId: string) => void;
-  onRenameTask: (taskId: string, newTitle: string, newTag?: string) => void;
+  onRenameTask: (taskId: string, newTitle: string, newTag?: string, newFirstStep?: string) => void;
   onToggleTimer: (taskId: string) => void;
   onToggleComplete: (taskId: string, forceZeroTimer?: boolean) => void;
   onAbandonTask: (taskId: string) => void;
@@ -32,6 +41,7 @@ export interface TodayViewProps {
   onOpenTemplates: () => void;
   onTrimActiveSession: (taskId: string, newEndAt: number) => void;
   onDismissLongWarning: () => void;
+  onSaveDailyNote: (dateKey: DateKey, text: string) => void;
   longWarningDismissed: boolean;
 }
 
@@ -87,8 +97,12 @@ export const TodayView: React.FC<TodayViewProps> = ({
   now,
   tasks,
   sessions,
+  notes,
+  dailyGoalMinutes = DEFAULT_DAILY_GOAL_MINUTES,
+  unlockHour = COMPLETE_UNLOCK_HOUR,
   onSelectDate,
   onAddTask,
+  onAddTomorrowTask,
   onDeleteTask,
   onRestoreTask,
   onMoveTaskTop,
@@ -102,23 +116,37 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onOpenTemplates,
   onTrimActiveSession,
   onDismissLongWarning,
+  onSaveDailyNote,
   longWarningDismissed,
 }) => {
   const [newTitle, setNewTitle] = useState('');
   const [newTag, setNewTag] = useState('');
+  const [newFirstStep, setNewFirstStep] = useState('');
   const [showTagPicker, setShowTagPicker] = useState(false);
 
   const [expandedMenuTaskId, setExpandedMenuTaskId] = useState<string | null>(null);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editTag, setEditTag] = useState('');
+  const [editFirstStep, setEditFirstStep] = useState('');
 
   const [settlementExpanded, setSettlementExpanded] = useState(false);
+  const [tomorrowDraft, setTomorrowDraft] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
   const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [zeroConfirmTask, setZeroConfirmTask] = useState<TaskItem | null>(null);
   const [deleteConfirmTask, setDeleteConfirmTask] = useState<TaskItem | null>(null);
 
   const lockNoticeTimerRef = useRef<number | null>(null);
+
+  const savedDayNote = useMemo(
+    () => notes.find((n) => n.dateKey === selectedDate)?.text ?? '',
+    [notes, selectedDate]
+  );
+
+  useEffect(() => {
+    setNoteDraft(savedDayNote);
+  }, [savedDayNote, selectedDate]);
 
   useEffect(() => {
     setExpandedMenuTaskId(null);
@@ -153,11 +181,17 @@ export const TodayView: React.FC<TodayViewProps> = ({
   );
 
   const dayLockState = useMemo(
-    () => canToggleComplete(selectedDate, now),
-    [selectedDate, now]
+    () => canToggleComplete(selectedDate, now, unlockHour),
+    [selectedDate, now, unlockHour]
   );
 
   const yesterdayKey = useMemo(() => shiftDateKey(todayKey, -1), [todayKey]);
+  const tomorrowKey = useMemo(() => shiftDateKey(todayKey, 1), [todayKey]);
+
+  const tomorrowTasks = useMemo(
+    () => tasks.filter((task) => task.dateKey === tomorrowKey && task.status === 'active'),
+    [tasks, tomorrowKey]
+  );
 
   const yesterdayActiveCount = useMemo(() => {
     if (!isToday) return 0;
@@ -206,27 +240,45 @@ export const TodayView: React.FC<TodayViewProps> = ({
     return tasks.find((task) => task.id === forgotPauseWarning.session.taskId) ?? null;
   }, [forgotPauseWarning, tasks]);
 
-  const showEveningSettlement =
-    isToday && dayLockState.allowed && activeTasks.length > 0;
+  const showEveningSettlement = isToday && dayLockState.allowed;
+  const dailyGoalMs = Math.max(5, dailyGoalMinutes) * 60 * 1000;
+  const goalPct = Math.min(100, Math.round((totalDayFocusMs / dailyGoalMs) * 100));
+  const goalReached = totalDayFocusMs >= dailyGoalMs;
 
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newTitle.trim();
     if (!trimmed) return;
     const cleanTag = newTag.trim();
-    onAddTask(trimmed, cleanTag || undefined);
+    const cleanFirstStep = newFirstStep.trim();
+    onAddTask(trimmed, cleanTag || undefined, cleanFirstStep || undefined);
     setNewTitle('');
     setNewTag('');
+    setNewFirstStep('');
     setShowTagPicker(false);
   };
 
+  const handleTomorrowSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = tomorrowDraft.trim();
+    if (!trimmed) return;
+    onAddTomorrowTask(trimmed);
+    setTomorrowDraft('');
+  };
+
+  const handleNoteBlur = () => {
+    if (noteDraft.trim() !== savedDayNote.trim()) {
+      onSaveDailyNote(selectedDate, noteDraft);
+    }
+  };
+
   const handleAttemptComplete = (task: TaskItem) => {
-    const lock = canToggleComplete(task.dateKey, now);
+    const lock = canToggleComplete(task.dateKey, now, unlockHour);
     if (!lock.allowed) {
       if (lock.reason === 'before_20') {
-        showInlineNotice('每天 20:00 后开放今日完成结算，先点任务条开始计时');
+        showInlineNotice(`每天 ${unlockHour}:00 后开放今日完成结算，先点任务条开始计时`);
       } else {
-        showInlineNotice('未来的任务需等到当天 20:00 后才能结算');
+        showInlineNotice(`未来的任务需等到当天 ${unlockHour}:00 后才能结算`);
       }
       return;
     }
@@ -243,6 +295,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
     setEditingTaskId(task.id);
     setEditTitle(task.title);
     setEditTag(task.tag ?? '');
+    setEditFirstStep(task.firstStep ?? '');
     setExpandedMenuTaskId(null);
   };
 
@@ -250,7 +303,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
     e.preventDefault();
     const trimmed = editTitle.trim();
     if (!trimmed) return;
-    onRenameTask(taskId, trimmed, editTag.trim() || undefined);
+    onRenameTask(taskId, trimmed, editTag.trim() || '', editFirstStep.trim() || '');
     setEditingTaskId(null);
   };
 
@@ -292,7 +345,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                 <>
                   <span className="planner-dot-sep" aria-hidden="true">·</span>
                   <span className="planner-lock-meta">
-                    20:00结算 ({formatUnlockCountdown(dayLockState.unlockRemainingMs)})
+                    {unlockHour}:00结算 ({formatUnlockCountdown(dayLockState.unlockRemainingMs)})
                   </span>
                 </>
               )}
@@ -310,6 +363,26 @@ export const TodayView: React.FC<TodayViewProps> = ({
             </svg>
           </button>
         </div>
+
+        {/* Daily Baseline Focus Progress Bar */}
+        {dateComparison <= 0 && (
+          <div className="planner-goal-bar" aria-label="每日保底专注进度">
+            <div className="planner-goal-head tabular-nums">
+              <span className={`planner-goal-label${goalReached ? ' is-reached' : ''}`}>
+                {goalReached
+                  ? `✓ 已达保底专注 ${dailyGoalMinutes} 分钟`
+                  : `保底专注 ${formatDurationCompact(totalDayFocusMs)} / ${dailyGoalMinutes}分`}
+              </span>
+              <span className="planner-goal-pct">{goalPct}%</span>
+            </div>
+            <div className="planner-goal-track" aria-hidden="true">
+              <div
+                className={`planner-goal-fill${goalReached ? ' is-reached' : ''}`}
+                style={{ width: `${goalPct}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {!isToday && (
           <div className="planner-back-today-row">
@@ -449,7 +522,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
             <div>
               <div className="planner-settlement-title">今日结算已解锁</div>
               <div className="planner-settlement-sub">
-                还有 {activeTasks.length} 项进行中，选定完成、顺延或放弃
+                {activeTasks.length > 0
+                  ? `还有 ${activeTasks.length} 项待结算 · 顺手定下明天 1–3 件事`
+                  : '今日待办已清零 · 顺手写下复盘并定下明天 1–3 件事'}
               </div>
             </div>
             <button
@@ -457,42 +532,130 @@ export const TodayView: React.FC<TodayViewProps> = ({
               className="planner-settlement-toggle"
               onClick={() => setSettlementExpanded((prev) => !prev)}
             >
-              {settlementExpanded ? '收起' : '快速结算'}
+              {settlementExpanded ? '收起' : '晚间复盘'}
             </button>
           </div>
 
           {settlementExpanded && (
-            <ul className="planner-settlement-list">
-              {activeTasks.map((task) => (
-                <li key={task.id} className="planner-settlement-row">
-                  <span className="planner-settlement-task-name">{task.title}</span>
-                  <div className="planner-settlement-btns">
-                    <button
-                      type="button"
-                      className="planner-settle-chip is-complete"
-                      onClick={() => handleAttemptComplete(task)}
-                    >
-                      完成
-                    </button>
-                    <button
-                      type="button"
-                      className="planner-settle-chip is-postpone"
-                      onClick={() => onPostponeTaskToTomorrow(task.id)}
-                    >
-                      顺延明天
-                    </button>
-                    <button
-                      type="button"
-                      className="planner-settle-chip is-abandon"
-                      onClick={() => onAbandonTask(task.id)}
-                    >
-                      放弃
-                    </button>
+            <div className="planner-evening-body">
+              {activeTasks.length > 0 && (
+                <ul className="planner-settlement-list">
+                  {activeTasks.map((task) => (
+                    <li key={task.id} className="planner-settlement-row">
+                      <span className="planner-settlement-task-name">{task.title}</span>
+                      <div className="planner-settlement-btns">
+                        <button
+                          type="button"
+                          className="planner-settle-chip is-complete"
+                          onClick={() => handleAttemptComplete(task)}
+                        >
+                          完成
+                        </button>
+                        <button
+                          type="button"
+                          className="planner-settle-chip is-postpone"
+                          onClick={() => onPostponeTaskToTomorrow(task.id)}
+                        >
+                          顺延明天
+                        </button>
+                        <button
+                          type="button"
+                          className="planner-settle-chip is-abandon"
+                          onClick={() => onAbandonTask(task.id)}
+                        >
+                          放弃
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {/* Quick Tomorrow 1-3 Things */}
+              <div className="planner-evening-box">
+                <div className="planner-evening-box-head">
+                  <span className="planner-evening-box-title">定下明天 1–3 件事</span>
+                  <span className="planner-evening-box-count tabular-nums">
+                    明日已定 {tomorrowTasks.length} 件
+                  </span>
+                </div>
+                <form className="planner-tomorrow-form" onSubmit={handleTomorrowSubmit}>
+                  <input
+                    type="text"
+                    className="planner-evening-input"
+                    value={tomorrowDraft}
+                    onChange={(e) => setTomorrowDraft(e.target.value)}
+                    placeholder="明天最想先启动的一件事（回车加入）"
+                    aria-label="添加明日计划"
+                    maxLength={80}
+                  />
+                  <button
+                    type="submit"
+                    className="planner-tomorrow-submit"
+                    disabled={!tomorrowDraft.trim()}
+                  >
+                    加入明日
+                  </button>
+                </form>
+                {tomorrowTasks.length > 0 && (
+                  <div className="planner-tomorrow-chips">
+                    {tomorrowTasks.slice(0, 4).map((item) => (
+                      <span key={item.id} className="planner-tomorrow-chip">
+                        {item.title}
+                      </span>
+                    ))}
                   </div>
-                </li>
-              ))}
-            </ul>
+                )}
+              </div>
+
+              {/* Daily 1-Line Review Note */}
+              <div className="planner-evening-box">
+                <div className="planner-evening-box-head">
+                  <span className="planner-evening-box-title">今日一句复盘（选填）</span>
+                  <span className="planner-evening-box-count">失焦自动保存</span>
+                </div>
+                <input
+                  type="text"
+                  className="planner-evening-input"
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  onBlur={handleNoteBlur}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="记一句今天的卡点或收获，日历里可回看"
+                  aria-label="今日一句复盘"
+                  maxLength={140}
+                />
+              </div>
+            </div>
           )}
+        </section>
+      )}
+
+      {/* Past-Day Review Note Viewer/Editor */}
+      {dateComparison < 0 && (
+        <section className="planner-past-note-card" aria-label="当日复盘记录">
+          <label htmlFor="past-day-note" className="planner-past-note-label">
+            当日复盘
+          </label>
+          <input
+            id="past-day-note"
+            type="text"
+            className="planner-evening-input"
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            onBlur={handleNoteBlur}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              }
+            }}
+            placeholder="补记一句当天的复盘或心得（回车保存）"
+            maxLength={140}
+          />
         </section>
       )}
 
@@ -510,9 +673,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
           />
           <button
             type="button"
-            className={`planner-tag-toggle-btn${showTagPicker || newTag ? ' is-active' : ''}`}
-            aria-label="设置标签"
-            title="设置标签"
+            className={`planner-tag-toggle-btn${showTagPicker || newTag || newFirstStep ? ' is-active' : ''}`}
+            aria-label="设置标签或最小第一步"
+            title="设置标签或最小第一步"
             onClick={() => setShowTagPicker((prev) => !prev)}
           >
             #
@@ -527,28 +690,39 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </button>
         </div>
 
-        {(showTagPicker || newTag) && (
-          <div className="planner-tag-row">
-            <div className="planner-quick-tags">
-              {QUICK_TAGS.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  className={`planner-tag-chip${newTag === tag ? ' is-selected' : ''}`}
-                  onClick={() => setNewTag(newTag === tag ? '' : tag)}
-                >
-                  {tag}
-                </button>
-              ))}
+        {(showTagPicker || newTag || newFirstStep) && (
+          <div className="planner-extra-fields">
+            <div className="planner-tag-row">
+              <div className="planner-quick-tags">
+                {QUICK_TAGS.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className={`planner-tag-chip${newTag === tag ? ' is-selected' : ''}`}
+                    onClick={() => setNewTag(newTag === tag ? '' : tag)}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                className="planner-tag-input"
+                value={newTag}
+                onChange={(e) => setNewTag(e.target.value)}
+                placeholder="自定义标签"
+                aria-label="自定义标签"
+                maxLength={12}
+              />
             </div>
             <input
               type="text"
-              className="planner-tag-input"
-              value={newTag}
-              onChange={(e) => setNewTag(e.target.value)}
-              placeholder="自定义标签"
-              aria-label="自定义标签"
-              maxLength={12}
+              className="planner-first-step-input"
+              value={newFirstStep}
+              onChange={(e) => setNewFirstStep(e.target.value)}
+              placeholder="可选：最小第一步（如：先建文档写下标题）"
+              aria-label="最小第一步"
+              maxLength={60}
             />
           </div>
         )}
@@ -574,7 +748,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
           <ul className="planner-task-list">
             {orderedTasks.map((task) => {
               const stats = getTaskStats(task.id, sessions, now);
-              const lockState = canToggleComplete(task.dateKey, now);
+              const lockState = canToggleComplete(task.dateKey, now, unlockHour);
               const isActive = task.status === 'active';
               const isCompleted = task.status === 'completed';
               const isAbandoned = task.status === 'abandoned';
@@ -604,6 +778,15 @@ export const TodayView: React.FC<TodayViewProps> = ({
                         aria-label="重命名任务"
                         autoFocus
                         maxLength={80}
+                      />
+                      <input
+                        type="text"
+                        className="planner-first-step-input"
+                        value={editFirstStep}
+                        onChange={(e) => setEditFirstStep(e.target.value)}
+                        placeholder="可选：最小第一步"
+                        aria-label="编辑最小第一步"
+                        maxLength={60}
                       />
                       <div className="planner-rename-row">
                         <input
@@ -670,6 +853,14 @@ export const TodayView: React.FC<TodayViewProps> = ({
                             )}
                           </div>
 
+                          {task.firstStep && (
+                            <div
+                              className={`planner-task-first-step${stats.isRunning ? ' is-running' : ''}`}
+                            >
+                              第一步：{task.firstStep}
+                            </div>
+                          )}
+
                           <div className="planner-task-stats tabular-nums">
                             <span className={`planner-stat-duration${stats.isRunning ? ' is-running' : ''}`}>
                               {stats.totalMs > 0 || stats.isRunning
@@ -717,7 +908,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                             <button
                               type="button"
                               className="planner-complete-btn is-locked-today"
-                              aria-label={`20:00解锁，${formatUnlockCountdown(lockState.unlockRemainingMs)}`}
+                              aria-label={`${unlockHour}:00解锁，${formatUnlockCountdown(lockState.unlockRemainingMs)}`}
                               onClick={() => handleAttemptComplete(task)}
                             >
                               <span className="planner-lock-top">
@@ -725,7 +916,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                                   <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
                                   <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                                 </svg>
-                                <span>20:00解锁</span>
+                                <span>{unlockHour}:00解锁</span>
                               </span>
                               <span className="planner-lock-countdown tabular-nums">
                                 {formatUnlockCountdown(lockState.unlockRemainingMs)}
@@ -798,7 +989,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                                 onPostponeTaskToTomorrow(task.id);
                               }}
                             >
-                              顺延到明天
+                              {dateComparison < 0 ? '顺延到今天' : '顺延到明天'}
                             </button>
                           )}
                           {isActive && (

@@ -93,6 +93,11 @@ export function splitSessionAcrossMidnights(
   return segments;
 }
 
+/** Return the root session id, stripping any midnight-split suffix (`__pN`). */
+export function getRootSessionId(sessionId: string): string {
+  return sessionId.replace(/__p\d+$/, '');
+}
+
 /** Return the currently running session, if any. */
 export function getActiveSession(sessions: TimerSession[]): TimerSession | null {
   for (const session of sessions) {
@@ -103,7 +108,8 @@ export function getActiveSession(sessions: TimerSession[]): TimerSession | null 
 
 /**
  * Compute live timer statistics for a task at timestamp `now`.
- * - Completed sessions count only when `(endAt - startAt) >= MIN_VALID_SESSION_MS`.
+ * - Segments belonging to the same midnight-split root session are merged when checking
+ *   MIN_VALID_SESSION_MS and count as 1 session (never double-counted).
  * - An active running session adds live elapsed ms to `totalMs` and +1 to `sessionCount`.
  */
 export function getTaskStats(
@@ -117,20 +123,30 @@ export function getTaskStats(
   let activeSessionId: string | null = null;
   let activeElapsedMs = 0;
 
+  const grouped = new Map<string, { durationMs: number; running: boolean }>();
+
   for (const session of sessions) {
     if (session.taskId !== taskId) continue;
+    const rootId = getRootSessionId(session.id);
+    const entry = grouped.get(rootId) ?? { durationMs: 0, running: false };
+
     if (session.endAt === null) {
       isRunning = true;
       activeSessionId = session.id;
       activeElapsedMs = Math.max(0, now - session.startAt);
-      totalMs += activeElapsedMs;
-      sessionCount += 1;
+      entry.durationMs += activeElapsedMs;
+      entry.running = true;
     } else {
-      const duration = Math.max(0, session.endAt - session.startAt);
-      if (duration >= MIN_VALID_SESSION_MS) {
-        totalMs += duration;
-        sessionCount += 1;
-      }
+      entry.durationMs += Math.max(0, session.endAt - session.startAt);
+    }
+
+    grouped.set(rootId, entry);
+  }
+
+  for (const entry of grouped.values()) {
+    if (entry.running || entry.durationMs >= MIN_VALID_SESSION_MS) {
+      totalMs += entry.durationMs;
+      sessionCount += 1;
     }
   }
 

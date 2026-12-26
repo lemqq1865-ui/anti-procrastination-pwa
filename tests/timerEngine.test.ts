@@ -162,6 +162,24 @@ describe('timerEngine', () => {
     });
   });
 
+  it('counts midnight-split segments as 1 root session and preserves short post-midnight tails', () => {
+    const start = localTs(2026, 4, 1, 23, 59, 0, 0);
+    const end = localTs(2026, 4, 2, 0, 0, 3, 0); // 63s total, 3s tail after midnight (<5s)
+    const active: TimerSession = {
+      id: 's_cross',
+      taskId: 't_cross',
+      dateKey: '2026-04-01',
+      startAt: start,
+      endAt: null,
+    };
+    const paused = toggleTaskTimer('t_cross', '2026-04-01', [active], end);
+    expect(paused.sessions).toHaveLength(2);
+
+    const stats = getTaskStats('t_cross', paused.sessions, end + 10_000);
+    expect(stats.sessionCount).toBe(1);
+    expect(stats.totalMs).toBe(62_999); // 59.999s before midnight + 3.000s after midnight
+  });
+
   it('detects >=2h forgot-to-pause sessions and trims active sessions', () => {
     const start = localTs(2026, 4, 1, 10, 0, 0);
     const sessions: TimerSession[] = [

@@ -8,7 +8,11 @@ import {
   shiftDateKey,
   toDateKey,
 } from './dateUtils';
-import { MIN_VALID_SESSION_MS, splitSessionAcrossMidnights } from './timerEngine';
+import {
+  MIN_VALID_SESSION_MS,
+  getRootSessionId,
+  splitSessionAcrossMidnights,
+} from './timerEngine';
 
 export type AnalyticsScope = 'day' | 'week' | 'month' | 'year';
 
@@ -60,6 +64,7 @@ export interface AnalyticsReport {
 }
 
 interface ResolvedSegment {
+  rootSessionId: string;
   taskId: string;
   dateKey: DateKey;
   startAt: number;
@@ -97,16 +102,33 @@ function isInRange(dateKey: DateKey, startKey: DateKey, endKey: DateKey): boolea
 }
 
 /**
- * Expand all valid completed sessions (>= 5s) and any currently running session
- * (projected up to `now`) into single-day resolved segments.
+ * Expand all valid completed sessions (root session >= 5s) and any currently running session
+ * (projected up to `now`) into single-day resolved segments without dropping short post-midnight tails.
  */
 function resolveValidSegments(
   sessions: TimerSession[],
   now: number
 ): ResolvedSegment[] {
+  const rootMeta = new Map<string, { totalMs: number; running: boolean }>();
+  for (const session of sessions) {
+    const rootId = getRootSessionId(session.id);
+    const meta = rootMeta.get(rootId) ?? { totalMs: 0, running: false };
+    if (session.endAt === null) {
+      meta.totalMs += Math.max(0, now - session.startAt);
+      meta.running = true;
+    } else {
+      meta.totalMs += Math.max(0, session.endAt - session.startAt);
+    }
+    rootMeta.set(rootId, meta);
+  }
+
   const segments: ResolvedSegment[] = [];
 
   for (const session of sessions) {
+    const rootId = getRootSessionId(session.id);
+    const meta = rootMeta.get(rootId);
+    if (!meta) continue;
+
     if (session.endAt === null) {
       const elapsed = Math.max(0, now - session.startAt);
       if (elapsed <= 0) continue;
@@ -115,6 +137,7 @@ function resolveValidSegments(
         const durationMs = Math.max(0, endAt - seg.startAt);
         if (durationMs > 0) {
           segments.push({
+            rootSessionId: rootId,
             taskId: seg.taskId,
             dateKey: seg.dateKey,
             startAt: seg.startAt,
@@ -124,13 +147,13 @@ function resolveValidSegments(
         }
       }
     } else {
-      const durationMs = Math.max(0, session.endAt - session.startAt);
-      if (durationMs < MIN_VALID_SESSION_MS) continue;
+      if (!meta.running && meta.totalMs < MIN_VALID_SESSION_MS) continue;
       for (const seg of splitSessionAcrossMidnights(session, session.endAt)) {
         const endAt = seg.endAt ?? session.endAt;
         const segDur = Math.max(0, endAt - seg.startAt);
         if (segDur > 0) {
           segments.push({
+            rootSessionId: rootId,
             taskId: seg.taskId,
             dateKey: seg.dateKey,
             startAt: seg.startAt,
@@ -281,7 +304,8 @@ export function computeAnalytics(
     (sum, seg) => sum + seg.durationMs,
     0
   );
-  const totalSessions = scopedSegments.length;
+  const distinctScopedRoots = new Set(scopedSegments.map((seg) => seg.rootSessionId));
+  const totalSessions = distinctScopedRoots.size;
   const avgSessionMs =
     totalSessions > 0 ? Math.round(totalDurationMs / totalSessions) : 0;
   const avgSessionDiagnosis = getAvgSessionDiagnosis(avgSessionMs, totalSessions);
@@ -318,12 +342,12 @@ export function computeAnalytics(
   for (const task of tasks) {
     taskTagById.set(task.id, task.tag?.trim() || '未分类');
   }
-  const tagMap = new Map<string, { totalMs: number; sessionCount: number }>();
+  const tagMap = new Map<string, { totalMs: number; rootIds: Set<string> }>();
   for (const seg of scopedSegments) {
     const tag = taskTagById.get(seg.taskId) ?? '未分类';
-    const entry = tagMap.get(tag) ?? { totalMs: 0, sessionCount: 0 };
+    const entry = tagMap.get(tag) ?? { totalMs: 0, rootIds: new Set<string>() };
     entry.totalMs += seg.durationMs;
-    entry.sessionCount += 1;
+    entry.rootIds.add(seg.rootSessionId);
     tagMap.set(tag, entry);
   }
   const tagDistribution: TagDistributionItem[] = Array.from(tagMap.entries())
@@ -331,7 +355,7 @@ export function computeAnalytics(
       tag,
       totalMs: info.totalMs,
       share: totalDurationMs > 0 ? info.totalMs / totalDurationMs : 0,
-      sessionCount: info.sessionCount,
+      sessionCount: info.rootIds.size,
     }))
     .sort((a, b) => b.totalMs - a.totalMs || a.tag.localeCompare(b.tag));
 

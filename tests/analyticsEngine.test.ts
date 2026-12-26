@@ -151,6 +151,22 @@ describe('analyticsEngine', () => {
     ]);
   });
 
+  it('counts midnight-split root sessions as 1 session across week scope', () => {
+    const crossTasks: TaskItem[] = [
+      { id: 'cm1', dateKey: '2026-03-10', title: '深夜编码', tag: '工作', status: 'active', createdAt: 1, sortOrder: 0 },
+    ];
+    const crossSessions: TimerSession[] = [
+      { id: 's_mid', taskId: 'cm1', dateKey: '2026-03-10', startAt: localTs(2026, 3, 10, 23, 50), endAt: localTs(2026, 3, 10, 23, 59, 59) },
+      { id: 's_mid__p1', taskId: 'cm1', dateKey: '2026-03-11', startAt: localTs(2026, 3, 11, 0, 0), endAt: localTs(2026, 3, 11, 0, 0, 3) },
+    ];
+    const report = computeAnalytics(crossTasks, crossSessions, 'week', '2026-03-11', now);
+    expect(report.totalSessions).toBe(1);
+    expect(report.tagDistribution[0].sessionCount).toBe(1);
+    const day11 = computeAnalytics(crossTasks, crossSessions, 'day', '2026-03-11', now);
+    expect(day11.totalDurationMs).toBe(3000);
+    expect(day11.totalSessions).toBe(1);
+  });
+
   it('computes month and year scopes plus full yearHeatmap and streaks', () => {
     const monthReport = computeAnalytics(tasks, sessions, 'month', '2026-03-12', now);
     expect(monthReport.totalDurationMs).toBe((45 + 60 + 30 + 20) * 60 * 1000);

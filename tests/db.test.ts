@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_PREFERENCES,
   DEFAULT_TEMPLATES,
   clearAllData,
   exportBackup,
@@ -7,6 +8,8 @@ import {
   loadAllData,
   postponeTaskToNextDay,
   rolloverYesterdayTasks,
+  saveDailyNote,
+  savePreferences,
   saveSession,
   saveTask,
   validateBackup,
@@ -190,5 +193,33 @@ describe('storage/db', () => {
       () => 'tom_dup'
     );
     expect(dup).toBeNull();
+  });
+
+  it('persists daily notes and preferences and stays backward-compatible with legacy v1 backups', async () => {
+    await saveDailyNote({ dateKey: '2026-04-03', text: '下午少看手机效率翻倍', updatedAt: 500 });
+    await savePreferences({ ...DEFAULT_PREFERENCES, dailyGoalMinutes: 45, unlockHour: 21 });
+
+    const snap = await loadAllData();
+    expect(snap.notes).toEqual([{ dateKey: '2026-04-03', text: '下午少看手机效率翻倍', updatedAt: 500 }]);
+    expect(snap.preferences.dailyGoalMinutes).toBe(45);
+    expect(snap.preferences.unlockHour).toBe(21);
+
+    const exported = await exportBackup(600);
+    expect(exported.notes).toHaveLength(1);
+    expect(exported.preferences?.dailyGoalMinutes).toBe(45);
+
+    // Legacy v1 backup without notes/preferences still imports cleanly
+    const legacy: AppBackup = {
+      version: 1,
+      exportedAt: 700,
+      tasks: [],
+      sessions: [],
+      templates: DEFAULT_TEMPLATES,
+    };
+    const imported = await importBackup(JSON.stringify(legacy));
+    expect(imported.version).toBe(1);
+    const reloaded = await loadAllData();
+    expect(reloaded.notes).toEqual([]);
+    expect(reloaded.preferences.dailyGoalMinutes).toBe(DEFAULT_PREFERENCES.dailyGoalMinutes);
   });
 });

@@ -137,6 +137,7 @@
 }
 
 .app-icon-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -147,6 +148,17 @@
   background-color: transparent;
   color: var(--color-ink-secondary);
   transition: background-color var(--ease-fast), color var(--ease-fast);
+}
+
+.app-icon-dot {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-danger);
+  box-shadow: 0 0 0 2px var(--color-bg);
 }
 
 .app-icon-btn:hover {

@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import type { UserPreferences } from '../types';
+
+const GOAL_OPTIONS = [15, 30, 45, 60, 90, 120] as const;
+const UNLOCK_HOUR_OPTIONS = [18, 19, 20, 21, 22, 23] as const;
 
 export interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  preferences: UserPreferences;
+  effectiveUnlockHour: number;
+  showBackupDot: boolean;
+  onUpdateDailyGoal: (minutes: number) => void;
+  onScheduleUnlockHour: (hour: number) => void;
   onExportJson: () => Promise<void>;
   onCopyBackupJson: () => Promise<{ ok: boolean; message: string }>;
   onImportJson: (jsonText: string) => Promise<{ ok: boolean; message: string }>;
@@ -18,6 +27,11 @@ interface StatusFeedback {
 export function SettingsModal({
   isOpen,
   onClose,
+  preferences,
+  effectiveUnlockHour,
+  showBackupDot,
+  onUpdateDailyGoal,
+  onScheduleUnlockHour,
   onExportJson,
   onCopyBackupJson,
   onImportJson,
@@ -203,9 +217,75 @@ export function SettingsModal({
         </header>
 
         <div className="settings-body">
+          {/* Section 0: Focus Goal & Anti-Cheat Unlock Hour */}
+          <section className="settings-section" aria-label="专注保底与结算规则">
+            <h3 className="settings-section-title">专注保底与结算规则</h3>
+
+            <div className="settings-pref-block">
+              <div className="settings-pref-head">
+                <span className="settings-pref-label">每日保底专注线</span>
+                <span className="settings-pref-val tabular-nums">
+                  {preferences.dailyGoalMinutes} 分钟
+                </span>
+              </div>
+              <div className="settings-pill-grid">
+                {GOAL_OPTIONS.map((mins) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    className={`settings-pill-btn${preferences.dailyGoalMinutes === mins ? ' is-active' : ''}`}
+                    onClick={() => onUpdateDailyGoal(mins)}
+                  >
+                    {mins}分
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="settings-pref-block">
+              <div className="settings-pref-head">
+                <span className="settings-pref-label">每日结算解锁时间</span>
+                <span className="settings-pref-val tabular-nums">
+                  今日 {effectiveUnlockHour}:00
+                </span>
+              </div>
+              <p className="settings-section-desc">
+                修改后次日生效，防止当天临时调早提前打勾。
+              </p>
+              <div className="settings-pill-grid">
+                {UNLOCK_HOUR_OPTIONS.map((hr) => {
+                  const selectedTarget =
+                    preferences.pendingUnlockHour ?? effectiveUnlockHour;
+                  return (
+                    <button
+                      key={hr}
+                      type="button"
+                      className={`settings-pill-btn${selectedTarget === hr ? ' is-active' : ''}`}
+                      onClick={() => onScheduleUnlockHour(hr)}
+                    >
+                      {hr}:00
+                    </button>
+                  );
+                })}
+              </div>
+              {preferences.pendingUnlockHour !== undefined &&
+                preferences.pendingUnlockEffectiveDate && (
+                  <p className="settings-pending-note tabular-nums">
+                    已预约改为 {preferences.pendingUnlockHour}:00，将于{' '}
+                    {preferences.pendingUnlockEffectiveDate} 起生效
+                  </p>
+                )}
+            </div>
+          </section>
+
           {/* Section 1: Backup & Restore */}
           <section className="settings-section" aria-label="数据备份与恢复">
             <h3 className="settings-section-title">数据备份与恢复</h3>
+            {showBackupDot && (
+              <p className="settings-backup-alert" role="status">
+                已超过 7 天未备份，建议导出文件或复制文本留存。
+              </p>
+            )}
             <p className="settings-section-desc">
               所有任务与计时均保存在本机离线存储中，换机或清理浏览器前建议导出备份。
             </p>
